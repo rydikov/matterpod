@@ -1,0 +1,156 @@
+import asyncio
+from pathlib import Path
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from backend.app.adapters import DemoAdapter, normalize_node
+from backend.app.main import create_app
+from backend.app.models import Operation
+from backend.app.storage import Storage
+
+
+def make_app(path: Path, delay=0.01):
+    return create_app(data_dir=path, mode="demo", adapter_factory=lambda s: DemoAdapter(s, delay=delay))
+
+
+@pytest_asyncio.fixture
+async def client(tmp_path):
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            yield client, app.state.service
+
+
+async def wait_operation(client, operation_id):
+    for _ in range(100):
+        operation = (await client.get(f"/api/operations/{operation_id}")).json()
+        if operation["state"] != "pending":
+            return operation
+        await asyncio.sleep(0.01)
+    pytest.fail("Operation did not finish")
+
+
+async def test_commission_power_edit_and_remove(client):
+    client, _ = client
+    response = await client.post("/api/commission", json={"code": "3497-011-2332"})
+    assert response.status_code == 202
+    operation = await wait_operation(client, response.json()["id"])
+    assert operation["state"] == "succeeded"
+    node = operation["device_id"]
+    assert isinstance(node, str)
+    edited = await client.patch(f"/api/devices/{node}", json={"name": "Настольная лампа", "room": "Кабинет"})
+    assert edited.json()["name"] == "Настольная лампа"
+    power = await client.post(f"/api/devices/{node}/endpoints/3/power", json={"on": True})
+    assert power.status_code == 200
+    assert power.json()["endpoints"][0]["power"] is True
+    assert (await client.post(f"/api/devices/{node}/endpoints/1/power", json={"on": True})).status_code == 400
+    assert (await client.delete(f"/api/devices/{node}")).status_code == 200
+    assert node not in {d["id"] for d in (await client.get("/api/devices")).json()}
+
+
+async def test_errors_and_secret_redaction(client, caplog):
+    client, _ = client
+    secret = "secret-invalid-code"
+    response = await client.post("/api/commission", json={"code": secret})
+    assert response.status_code == 422 and secret not in response.text
+    assert (await client.post("/api/devices/104/endpoints/1/power", json={"on": True})).status_code == 409
+    assert (await client.post("/api/devices/101/endpoints/1/power", json={"on": "false"})).status_code == 422
+    assert (await client.patch("/api/devices/101", json={"name": "  ", "room": ""})).status_code == 422
+    response = await client.post("/api/commission", json={"code": "00000000000"})
+    operation = await wait_operation(client, response.json()["id"])
+    assert operation["state"] == "failed"
+    assert "не найдено" in operation["message"]
+    assert secret not in caplog.text
+    assert "00000000000" not in (await client.get("/api/state")).text
+
+
+async def test_state_persists_and_does_not_reseed(tmp_path):
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            await client.patch("/api/devices/101", json={"name": "Моя лампа", "room": "Кухня"})
+            await client.post("/api/devices/101/endpoints/1/power", json={"on": False})
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            device = (await client.get("/api/devices")).json()[0]
+            assert device["name"] == "Моя лампа" and device["room"] == "Кухня"
+            assert device["endpoints"][0]["power"] is False
+            for d in (await client.get("/api/devices")).json():
+                await client.delete(f'/api/devices/{d["id"]}')
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        assert await app.state.service.storage.devices() == []
+
+
+async def test_offline_keeps_devices_and_refuses_mutations(client):
+    client, service = client
+    service.adapter.connected = False
+    await service.changed()
+    snapshot = (await client.get("/api/state")).json()
+    assert len(snapshot["devices"]) == 4
+    assert all(not d["available"] for d in snapshot["devices"])
+    assert not snapshot["status"]["connected"]
+    assert (await client.post("/api/commission", json={"code": "34970112332"})).status_code == 503
+    assert (await client.delete("/api/devices/101")).status_code == 503
+    service.adapter.connected = True
+    await service.changed()
+    assert (await client.get("/api/state")).json()["devices"][0]["available"]
+
+
+async def test_only_one_commission_at_a_time(tmp_path):
+    app = make_app(tmp_path, delay=0.1)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            first, second = await asyncio.gather(*[client.post("/api/commission", json={"code": "34970112332"}) for _ in range(2)])
+            assert sorted([first.status_code, second.status_code]) == [202, 409]
+
+
+async def test_interrupted_operation_is_not_replayed(tmp_path):
+    storage = Storage(tmp_path / "demo.sqlite3")
+    await storage.open()
+    await storage.save_operation(Operation(id="interrupted", state="pending", message="Connecting", created_at="2026-12-01T10:00:00Z"))
+    await storage.close()
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        svc = app.state.service
+        operations = await svc.storage.operations()
+        assert operations[0].state == "uncertain"
+        assert not svc.jobs
+        assert len(await svc.storage.devices()) == 4
+
+
+async def test_two_event_subscribers_receive_updates(client):
+    client, svc = client
+    first, second = asyncio.Queue(maxsize=1), asyncio.Queue(maxsize=1)
+    svc.listeners.update({first, second})
+    await client.post("/api/devices/102/endpoints/2/power", json={"on": True})
+    for queue in (first, second):
+        snapshot = queue.get_nowait()
+        assert next(d for d in snapshot["devices"] if d["id"] == "102")["endpoints"][0]["power"] is True
+    svc.listeners.clear()
+
+
+async def test_cross_origin_and_unknown_routes(client):
+    client, _ = client
+    assert (await client.delete("/api/devices/101", headers={"Origin": "https://other.test"})).status_code == 403
+    assert (await client.get("/api/not-a-route")).status_code == 404
+    assert (await client.get("/api/health")).json()["ok"]
+
+
+def test_normalize_multi_endpoint_and_large_node_id():
+    from types import SimpleNamespace
+
+    data = SimpleNamespace(node_id=9007199254740993, available=True, attributes={
+        "0/40/1": "Vendor", "0/40/3": "Bridge", "0/40/5": "My bridge",
+        "3/29/0": [{"deviceType": 256}], "3/29/1": [6], "3/6/0": True,
+        "7/29/0": [{"deviceType": 266}], "7/29/1": [6], "7/6/0": False,
+        "8/29/0": [{"deviceType": 770}], "8/29/1": [1026], "8/1026/0": 2200,
+    })
+    device = normalize_node(data)
+    assert device.id == "9007199254740993"
+    assert [(ep.id, ep.kind, ep.on_off, ep.power) for ep in device.endpoints] == [
+        (3, "light", True, True), (7, "outlet", True, False), (8, "sensor", False, None)
+    ]

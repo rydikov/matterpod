@@ -1,0 +1,21 @@
+name: matterpod-demo
+services:
+  app:
+    build: .
+    image: matterpod:0.1.0
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${DEMO_BIND_ADDRESS:-127.0.0.1}:${DEMO_PORT:-8080}:8080"
+    environment:
+      MATTER_MODE: demo
+      DATA_DIR: /data
+    volumes:
+      - demo-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  demo-data:

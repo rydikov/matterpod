@@ -1,0 +1,39 @@
+name: matterpod
+services:
+  app:
+    build: .
+    image: matterpod:0.1.0
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      MATTER_MODE: real
+      MATTER_SERVER_URL: ws://127.0.0.1:5580/ws
+      DATA_DIR: /data
+    volumes:
+      - app-data:/data
+    depends_on:
+      matter-server:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  matter-server:
+    image: ghcr.io/matter-js/matterjs-server:1.6.1
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      STORAGE_PATH: /data
+      LISTEN_ADDRESS: 127.0.0.1
+      PORT: "5580"
+      PRIMARY_INTERFACE: ${MATTER_INTERFACE:-}
+      DISABLE_DASHBOARD: "true"
+      LOG_LEVEL: critical
+    volumes:
+      - matter-data:/data
+
+volumes:
+  app-data:
+  matter-data:
