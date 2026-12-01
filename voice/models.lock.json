@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "gigaam_revision": "d73a095e41605a0c943b3058d37b63e62c77fb5f",
+  "files": [
+    {
+      "path": "gigaam/model.onnx",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-Models/resolve/d73a095e41605a0c943b3058d37b63e62c77fb5f/asr/model/model.onnx",
+      "sha256": "4050c48fdb3def51c1224c596d341e2ffe17f8272b5bfe95e02fcf5f2fe8b1f0",
+      "license": "MIT",
+      "bytes": 2629089
+    },
+    {
+      "path": "gigaam/model.weights",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-Models/resolve/d73a095e41605a0c943b3058d37b63e62c77fb5f/asr/model/model.weights",
+      "sha256": "9d2865e83ed56462cfd5cfee75406bead4a613566ae65a1191d4fba26f17f221",
+      "license": "MIT",
+      "bytes": 246003972
+    },
+    {
+      "path": "gigaam/vocab.txt",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-Models/resolve/d73a095e41605a0c943b3058d37b63e62c77fb5f/asr/model/vocab.txt",
+      "sha256": "19c3be3dfcbb18176b7aaad4fcbb29130aafbe1e8ea3a7292a048706fe781261",
+      "license": "MIT",
+      "bytes": 5118
+    },
+    {
+      "path": "gigaam/config.yaml",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-Models/resolve/d73a095e41605a0c943b3058d37b63e62c77fb5f/asr/model/config.yaml",
+      "sha256": "942233ae4d5542eb2e8b57ed21ae560aaa7e05dd52ca87d3f0659d2a1c68d516",
+      "license": "MIT",
+      "bytes": 3192
+    },
+    {
+      "path": "gigaam/LICENSE.txt",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-Models/resolve/d73a095e41605a0c943b3058d37b63e62c77fb5f/asr/model/LICENSE.txt",
+      "sha256": "f00de6715714c7a63d08639cdbfaa40224eefc407302614bd19f1a8b98c875aa",
+      "license": "MIT",
+      "bytes": 1070
+    },
+    {
+      "path": "silero/silero_vad.onnx",
+      "url": "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx",
+      "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+      "license": "MIT",
+      "bytes": 2204103
+    },
+    {
+      "path": "openwakeword/hey_jarvis_v0.1.onnx",
+      "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx",
+      "sha256": "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb",
+      "license": "CC-BY-NC-SA-4.0",
+      "bytes": 1271370
+    },
+    {
+      "path": "openwakeword/melspectrogram.onnx",
+      "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
+      "sha256": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+      "license": "CC-BY-NC-SA-4.0",
+      "bytes": 1087958
+    },
+    {
+      "path": "openwakeword/embedding_model.onnx",
+      "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+      "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+      "license": "CC-BY-NC-SA-4.0",
+      "bytes": 1326578
+    }
+  ]
+}

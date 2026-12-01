@@ -1,0 +1,68 @@
+name: matterpod-voice
+services:
+  voice:
+    build:
+      context: ..
+      dockerfile: voice/Dockerfile
+      target: runtime
+    image: matterpod-voice:0.1.0
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${VOICE_BIND_ADDRESS:-127.0.0.1}:${VOICE_PORT:-8000}:8000"
+    environment:
+      VOICE_CONFIG: /app/voice/config.yaml
+      VOICE_MODELS_DIR: /models
+      VOICE_AUDIO__SOURCE:
+      VOICE_AUDIO__WAV_PATH:
+      VOICE_AUDIO__PLAYBACK:
+      VOICE_AUDIO__MICROPHONE_DEVICE:
+      VOICE_WAKE_WORD__ENABLED:
+      VOICE_ASR__THREADS:
+      VOICE_LOGGING__LOG_TRANSCRIPTIONS:
+    volumes:
+      - models:/models:ro
+      - audio:/audio:ro
+      - ./config.yaml:/app/voice/config.yaml:ro
+    tmpfs:
+      - /tmp:size=67108864,mode=1777
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # networks: [offline]
+
+  prepare-models:
+    image: matterpod-voice:0.1.0
+    profiles: [prepare]
+    command: [python, -m, voice.models, --directory, /models]
+    volumes:
+      - models:/models
+      - audio:/audio
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  test:
+    build:
+      context: ..
+      dockerfile: voice/Dockerfile
+      target: test
+    image: matterpod-voice-test:0.1.0
+    profiles: [test]
+    environment:
+      VOICE_MODELS_DIR: /models
+    volumes:
+      - models:/models:ro
+      - audio:/audio:ro
+    tmpfs:
+      - /tmp:size=134217728,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [offline]
+
+volumes:
+  models:
+  audio:
+
+networks:
+  offline:
+    internal: true

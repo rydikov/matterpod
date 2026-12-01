@@ -1,0 +1,208 @@
+"""Sample-clock state machine, shared by files, HTTP and microphone streams."""
+
+import asyncio
+import contextlib
+import logging
+import time
+
+import numpy as np
+
+from .audio import FrameBuffer
+from .contracts import SAMPLE_RATE, State, VoiceError
+
+
+class VoicePipeline:
+    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None):
+        self.config, self.wake, self.vad = config, wake, vad
+        self.scheduler, self.metrics = scheduler, metrics
+        self.source_name = source_name
+        self.emit = emit or (lambda kind, data: None)
+        self.state = State.IDLE
+        self.active = False
+        self._reset_buffers()
+        self.metrics.transition(source_name, State.IDLE)
+
+    def _reset_buffers(self):
+        self.wake_frames = FrameBuffer(self.wake.frame_samples)
+        self.vad_frames = FrameBuffer(self.vad.frame_samples)
+        self.pre_roll = np.empty(0, dtype="<i2")
+        self.recording = []
+        self.recorded = self.speech_run = self.silence = 0
+        self.wait_started = 0
+        self.cooldown_until = 0
+        self.wake_armed = True
+        self.command_started = None
+        self.wake.reset()
+        self.vad.reset()
+
+    def transition(self, state):
+        self.state = state
+        self.metrics.transition(self.source_name, state)
+        self.emit("state", {"state": state.value})
+        logging.getLogger("voice").info("state", extra={"fields": {"source": self.source_name, "state": state.value}})
+
+    def error(self, exc):
+        self.metrics.errors.labels(self.source_name, exc.code).inc()
+        self.emit("error", {"code": exc.code, "message": exc.message})
+        logging.getLogger("voice").warning("pipeline_error", extra={"fields": {"source": self.source_name, "code": exc.code}})
+
+    def idle(self):
+        self.recording = []
+        self.recorded = self.speech_run = self.silence = 0
+        self.pre_roll = np.empty(0, dtype="<i2")
+        self.wake_frames.reset()
+        self.vad_frames.reset()
+        self.wake.reset()
+        self.vad.reset()
+        self.transition(State.IDLE)
+
+    def wait_for_speech(self, offset):
+        self.wait_started = offset
+        self.command_started = time.perf_counter()
+        self.vad.reset()
+        self.vad_frames.reset()
+        self.transition(State.WAITING_FOR_SPEECH)
+
+    async def recognize(self, reason):
+        audio = np.concatenate(self.recording)
+        self.recording = []
+        limit = self.config.vad.max_speech_ms * SAMPLE_RATE // 1000
+        audio = audio[:limit]
+        self.transition(State.RECOGNIZING)
+        result = await self.scheduler.submit(audio, self.source_name)
+        result.end_reason = reason
+        result.processing_duration_ms = (time.perf_counter() - self.command_started) * 1000
+        self.metrics.recognized(self.source_name, result)
+        self.transition(State.COMPLETED)
+        self.emit("recognition", result.model_dump())
+        fields = {"source": self.source_name, "inference_duration_ms": result.inference_duration_ms, "rtf": result.rtf}
+        if self.config.logging.log_transcriptions:
+            fields["text"] = result.text
+        logging.getLogger("voice").info("recognition", extra={"fields": fields})
+        return result
+
+    async def _vad_frame(self, frame, offset, valid=None):
+        cfg = self.config.vad
+        count = len(frame) if valid is None else valid
+        samples = frame[:count]
+        score = await asyncio.to_thread(self.vad.predict, frame)
+        speech = score >= cfg.threshold
+        if self.state == State.WAITING_FOR_SPEECH:
+            # Keep the candidate speech plus pre-roll until min_speech passes.
+            capacity = (cfg.pre_roll_ms + cfg.min_speech_ms + 32) * SAMPLE_RATE // 1000
+            self.pre_roll = np.concatenate((self.pre_roll, samples))[-capacity:]
+            self.speech_run = self.speech_run + count if speech else 0
+            if self.speech_run * 1000 >= cfg.min_speech_ms * SAMPLE_RATE:
+                keep = self.speech_run + cfg.pre_roll_ms * SAMPLE_RATE // 1000
+                initial = self.pre_roll[-keep:].copy()
+                self.recording = [initial]
+                self.recorded = len(initial)
+                self.silence = 0
+                self.transition(State.RECORDING)
+            elif (offset + count - self.wait_started) * 1000 >= cfg.speech_start_timeout_ms * SAMPLE_RATE:
+                self.error(VoiceError("speech_start_timeout", "No speech after activation"))
+                self.idle()
+        elif self.state == State.RECORDING:
+            self.recording.append(samples.copy())
+            self.recorded += count
+            self.silence = 0 if speech else self.silence + count
+            if self.recorded * 1000 >= cfg.max_speech_ms * SAMPLE_RATE:
+                return "max_duration"
+            if self.silence * 1000 >= cfg.silence_duration_ms * SAMPLE_RATE:
+                return "silence"
+        return None
+
+    async def run(self, source, *, collect_results=True, wake_only=False):
+        if self.active:
+            raise VoiceError("stream_busy", "This stream is already processing audio", 409)
+        self.active = True
+        self._reset_buffers()
+        results, activations = [], []
+        recognition = None
+        last_end = 0
+
+        async def finish():
+            nonlocal recognition
+            try:
+                result = await recognition
+                if collect_results:
+                    results.append(result)
+            except VoiceError as exc:
+                self.error(exc)
+                if self.source_name == "http":
+                    raise
+            finally:
+                recognition = None
+                self.idle()
+
+        try:
+            async for packet in source:
+                last_end = packet.offset + len(packet.samples)
+                if recognition is not None:
+                    if not source.realtime or recognition.done():
+                        await finish()
+                    else:
+                        # Continue draining the real-time source while ASR runs.
+                        continue
+                if self.state == State.IDLE:
+                    if not self.config.wake_word.enabled and not wake_only:
+                        self.wait_for_speech(packet.offset)
+                    else:
+                        capacity = self.config.vad.pre_roll_ms * SAMPLE_RATE // 1000
+                        self.pre_roll = np.concatenate((self.pre_roll, packet.samples))[-capacity:] if capacity else np.empty(0, dtype="<i2")
+                        for frame in self.wake_frames.push(packet.samples):
+                            score = await asyncio.to_thread(self.wake.predict, frame)
+                            if score < self.config.wake_word.threshold:
+                                self.wake_armed = True
+                            if self.wake_armed and score >= self.config.wake_word.threshold and packet.offset >= self.cooldown_until:
+                                self.wake_armed = False
+                                self.cooldown_until = last_end + self.config.wake_word.cooldown_ms * SAMPLE_RATE // 1000
+                                event = {"model": self.config.wake_word.model, "confidence": score, "audio_position_ms": last_end * 1000 / SAMPLE_RATE}
+                                self.metrics.wakes.labels(self.source_name).inc()
+                                self.emit("wake_word", event)
+                                logging.getLogger("voice").info("wake_word", extra={"fields": {"source": self.source_name, **event}})
+                                if wake_only:
+                                    activations.append(event)
+                                else:
+                                    self.transition(State.WAKE_WORD_DETECTED)
+                                    self.wait_for_speech(last_end)
+                                break
+                        # Current samples are already included in pre-roll; do
+                        # not process them twice at the activation boundary.
+                        continue
+                if self.state in {State.WAITING_FOR_SPEECH, State.RECORDING}:
+                    for frame in self.vad_frames.push(packet.samples):
+                        reason = await self._vad_frame(frame, last_end - len(self.vad_frames.data) - len(frame))
+                        if reason:
+                            recognition = asyncio.create_task(self.recognize(reason))
+                            # Start the task before the source supplies another frame.
+                            await asyncio.sleep(0)
+                            if not source.realtime:
+                                await finish()
+                            break
+            if recognition is not None:
+                await finish()
+            elif not wake_only:
+                tail = self.vad_frames.data.copy()
+                if len(tail) and self.state in {State.WAITING_FOR_SPEECH, State.RECORDING}:
+                    reason = await self._vad_frame(np.pad(tail, (0, self.vad.frame_samples - len(tail))), last_end - len(tail), len(tail))
+                else:
+                    reason = None
+                if self.state == State.RECORDING:
+                    recognition = asyncio.create_task(self.recognize(reason or "end_of_stream"))
+                    await finish()
+            return activations if wake_only else results
+        except VoiceError as exc:
+            if self.state != State.IDLE:
+                self.error(exc)
+            raise
+        finally:
+            if recognition is not None:
+                recognition.cancel()
+                with contextlib.suppress(asyncio.CancelledError, VoiceError):
+                    await recognition
+            try:
+                await source.close()
+            finally:
+                self.idle()
+                self.active = False

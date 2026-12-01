@@ -1,0 +1,138 @@
+import asyncio
+import contextlib
+import logging
+import time
+
+from .audio import MicrophoneAudioSource, WavAudioSource
+from .backends import load_components
+from .contracts import State, VoiceError
+from .observability import EventBus, Metrics
+from .pipeline import VoicePipeline
+from .scheduler import RecognitionScheduler
+
+
+class VoiceService:
+    def __init__(self, config, component_loader=load_components):
+        self.config, self.component_loader = config, component_loader
+        self.metrics = Metrics()
+        self.events = EventBus(self.metrics)
+        self.admission = asyncio.Lock()
+        self.models_ready = False
+        self.startup_error = None
+        self.source_error = None
+        self.source = None
+        self.scheduler = None
+        self.background = None
+        self.http_pipeline = None
+        self.background_pipeline = None
+        self.sampler = None
+
+    async def start(self):
+        self.sampler = asyncio.create_task(self._sample())
+        try:
+            components = await asyncio.to_thread(self.component_loader, self.config)
+            self.scheduler = RecognitionScheduler(components.recognizer, self.metrics, self.config.asr.timeout_seconds)
+            self.scheduler.start()
+            # Two long-lived detector states, one per admitted stream. GigaAM
+            # and the immutable Silero ONNX session are shared, never reloaded.
+            wake_http = await asyncio.to_thread(components.wake_factory)
+            wake_background = await asyncio.to_thread(components.wake_factory)
+            self.http_pipeline = VoicePipeline(self.config, wake_http, components.vad_factory(), self.scheduler, self.metrics)
+            self.background_pipeline = VoicePipeline(
+                self.config, wake_background, components.vad_factory(), self.scheduler, self.metrics,
+                source_name="background", emit=self.events.publish,
+            )
+            self.models_ready = True
+            if self.config.audio.source != "none":
+                self.background = asyncio.create_task(self._background())
+            logging.getLogger("voice").info("models_ready")
+        except Exception as exc:
+            self.startup_error = exc if isinstance(exc, VoiceError) else VoiceError("model_load_failed", "Cannot initialize local models", 503)
+            self.metrics.errors.labels("background", self.startup_error.code).inc()
+            logging.getLogger("voice").error("startup_error", extra={"fields": {"code": self.startup_error.code, "exception_type": type(exc).__name__}})
+
+    @property
+    def ready(self):
+        return self.models_ready and self.source_error is None and (
+            self.config.audio.source != "microphone" or (self.source is not None and self.source.ready)
+        )
+
+    def require_models(self):
+        if not self.models_ready:
+            raise self.startup_error or VoiceError("models_not_ready", "Models are not ready", 503)
+
+    def status(self):
+        return {
+            "ready": self.ready, "models_ready": self.models_ready,
+            "model": self.config.asr.model, "backend": self.config.asr.backend,
+            "device": "cpu", "quantization": self.config.asr.quantization,
+            "audio_source": self.config.audio.source,
+            "sample_rate": 16000, "channels": 1, "format": "s16le",
+            "state": self.background_pipeline.state if self.background_pipeline else State.IDLE,
+            "http_state": self.http_pipeline.state if self.http_pipeline else State.IDLE,
+            "http_busy": self.admission.locked(),
+            "asr_queue": self.scheduler.queue.qsize() if self.scheduler else 0,
+            "error": self.startup_error.code if self.startup_error else self.source_error,
+        }
+
+    async def transcribe(self, samples):
+        pipe = self.http_pipeline
+        pipe.active = True
+        started = time.perf_counter()
+        try:
+            pipe.transition(State.RECOGNIZING)
+            result = await self.scheduler.submit(samples)
+            result.processing_duration_ms = (time.perf_counter() - started) * 1000
+            self.metrics.recognized("http", result)
+            pipe.transition(State.COMPLETED)
+            if self.config.logging.log_transcriptions:
+                logging.getLogger("voice").info("transcription", extra={"fields": {"text": result.text, "source": "http"}})
+            return result
+        finally:
+            pipe.idle()
+            pipe.active = False
+
+    async def _background(self):
+        delay = 1
+        while True:
+            try:
+                if self.config.audio.source == "microphone":
+                    self.source = MicrophoneAudioSource(self.config.audio)
+                else:
+                    self.source = await asyncio.to_thread(
+                        WavAudioSource.from_path, self.config.audio.wav_path, self.config.audio.playback,
+                        self.config.api.max_audio_seconds,
+                    )
+                self.source_error = None
+                await self.background_pipeline.run(self.source, collect_results=False)
+                self.events.publish("source_completed", {"source": self.config.audio.source})
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                error = exc if isinstance(exc, VoiceError) else VoiceError("source_failed", "Audio source failed", 503)
+                self.source_error = error.code
+                self.background_pipeline.error(error)
+                self.background_pipeline.idle()
+                if self.config.audio.source == "wav":
+                    return
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30)
+
+    async def _sample(self):
+        while True:
+            self.metrics.sample_process()
+            await asyncio.sleep(1)
+
+    async def close(self):
+        if self.background:
+            self.background.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.background
+        if self.scheduler:
+            await self.scheduler.close()
+        if self.sampler:
+            self.sampler.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.sampler
+        self.events.close()

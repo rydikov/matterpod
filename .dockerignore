@@ -9,3 +9,7 @@ frontend/dist
 frontend/test-results
 frontend/playwright-report
 **/*.tsbuildinfo
+voice/.venv
+voice/models
+voice/audio
+voice/reports

@@ -2,6 +2,8 @@
 
 Локальная панель управления Matter-устройствами для прототипа умной колонки на Debian. Python / FastAPI, React / TypeScript, SQLite, отдельный OHF Matter Server. Интерфейс на русском, в тёмном неоновом стиле, адаптирован для телефона и компьютера.
 
+Отдельный [локальный голосовой сервис](voice/README.md) использует openWakeWord, Silero VAD и GigaAM v4 ONNX на CPU. Он запускается своим Compose на порту 8000, принимает WAV без микрофона и отдаёт результаты через HTTP/SSE. Подключение распознанных команд к Matter/MCP пока не выполняется.
+
 ## Быстрый просмотр: деморежим
 
 Нужны Docker Engine / Docker Desktop и Docker Compose v2.

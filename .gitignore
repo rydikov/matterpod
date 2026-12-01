@@ -10,3 +10,7 @@ frontend/test-results/
 frontend/playwright-report/
 *.tsbuildinfo
 .DS_Store
+voice/.venv/
+voice/models/
+voice/audio/
+voice/reports/

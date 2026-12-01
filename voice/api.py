@@ -1,0 +1,179 @@
+import asyncio
+import contextlib
+import json
+from contextlib import asynccontextmanager
+from typing import Literal
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
+
+from .audio import HttpAudioSource
+from .backends import load_components
+from .config import Config, load_config
+from .contracts import VoiceError
+from .observability import configure_logging
+from .service import VoiceService
+
+UPLOAD_SCHEMA = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}},
+}}}}}
+
+
+async def read_upload(request: Request, limit: int) -> bytes:
+    if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        raise VoiceError("invalid_upload", "Send multipart/form-data with field file", 415)
+    try:
+        if int(request.headers.get("content-length", "0")) > limit + 65536:
+            raise VoiceError("upload_too_large", "Upload exceeds configured limit", 413)
+    except ValueError:
+        raise VoiceError("invalid_upload", "Invalid Content-Length", 400) from None
+
+    async def bounded_stream():
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit + 65536:
+                raise VoiceError("upload_too_large", "Upload exceeds configured limit", 413)
+            yield chunk
+
+    class MemoryParser(MultiPartParser):
+        # Never spill an uploaded recording onto disk, including local runs.
+        spool_max_size = limit + 65537
+
+    parser = MemoryParser(request.headers, bounded_stream(), max_files=1, max_fields=0)
+    form = None
+    try:
+        form = await parser.parse()
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise VoiceError("invalid_upload", "Exactly one file field is required", 400)
+        if upload.size is not None and upload.size > limit:
+            raise VoiceError("upload_too_large", "Upload exceeds configured limit", 413)
+        return await upload.read()
+    except MultiPartException:
+        raise VoiceError("invalid_upload", "Invalid multipart upload", 400) from None
+    finally:
+        if form is not None:
+            await form.close()
+        else:
+            # Starlette closes these for MultiPartException, but a transport
+            # limit/cancellation may interrupt the parser with another error.
+            for file in parser._files_to_close_on_error:
+                file.close()
+
+
+async def until_disconnect(request, operation):
+    task = asyncio.create_task(operation)
+    try:
+        while True:
+            done, _ = await asyncio.wait([task], timeout=0.1)
+            if done:
+                return await task
+            if await request.is_disconnected():
+                raise VoiceError("client_disconnected", "Client disconnected", 499)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+def create_app(config: Config | None = None, *, component_loader=load_components):
+    cfg = config or load_config()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        configure_logging(cfg.logging.level)
+        service = VoiceService(cfg, component_loader)
+        app.state.service = service
+        try:
+            await service.start()
+            yield
+        finally:
+            await service.close()
+
+    app = FastAPI(title="MatterPod Voice", version="0.1.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def same_origin(request, call_next):
+        origin = request.headers.get("origin")
+        if origin and urlparse(origin).netloc != request.headers.get("host"):
+            return JSONResponse({"success": False, "error": {"code": "cross_origin", "message": "Cross-origin access is disabled"}}, status_code=403)
+        return await call_next(request)
+
+    @app.exception_handler(VoiceError)
+    async def voice_error(request, exc):
+        app.state.service.metrics.errors.labels("http", exc.code).inc()
+        return JSONResponse({"success": False, "error": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
+
+    @app.get("/health")
+    async def health():
+        svc = app.state.service
+        return JSONResponse({"ok": svc.ready, "models_ready": svc.models_ready, "error": svc.status()["error"]}, status_code=200 if svc.ready else 503)
+
+    @app.get("/status")
+    async def status():
+        return app.state.service.status()
+
+    @app.get("/metrics")
+    async def metrics():
+        return Response(generate_latest(app.state.service.metrics.registry), headers={"Content-Type": CONTENT_TYPE_LATEST})
+
+    async def process(request, kind, mode):
+        svc = app.state.service
+        svc.require_models()
+        if svc.admission.locked():
+            raise VoiceError("test_busy", "Another HTTP audio test is running", 429)
+        async with svc.admission:
+            content = await read_upload(request, cfg.api.max_upload_bytes)
+            max_seconds = cfg.api.transcribe_max_seconds if kind == "transcribe" else cfg.api.max_audio_seconds
+            source = await asyncio.to_thread(HttpAudioSource.from_upload, content, mode, max_seconds)
+            del content
+            try:
+                if kind == "transcribe":
+                    return await until_disconnect(request, svc.transcribe(source.samples))
+                result = await until_disconnect(request, svc.http_pipeline.run(source, wake_only=kind == "wake-word"))
+                key = "activations" if kind == "wake-word" else "results"
+                return {"success": True, key: result}
+            finally:
+                await source.close()
+
+    @app.post("/api/v1/transcribe", openapi_extra=UPLOAD_SCHEMA)
+    async def transcribe(request: Request):
+        return await process(request, "transcribe", "batch")
+
+    @app.post("/api/v1/wake-word", openapi_extra=UPLOAD_SCHEMA)
+    async def wake_word(request: Request, mode: Literal["batch", "realtime"] = "batch"):
+        return await process(request, "wake-word", mode)
+
+    @app.post("/api/v1/pipeline", openapi_extra=UPLOAD_SCHEMA)
+    async def pipeline(request: Request, mode: Literal["batch", "realtime"] = "batch"):
+        return await process(request, "pipeline", mode)
+
+    @app.get("/api/v1/events")
+    async def events(request: Request):
+        bus = app.state.service.events
+
+        async def stream():
+            queue = bus.subscribe()
+            try:
+                yield "event: status\ndata: " + json.dumps(app.state.service.status()) + "\n\n"
+                while not await request.is_disconnected():
+                    try:
+                        event = await asyncio.wait_for(queue.get(), 15)
+                    except TimeoutError:
+                        yield ": heartbeat\n\n"
+                        continue
+                    if event is None:
+                        break
+                    yield f"event: {event['event']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            finally:
+                bus.listeners.discard(queue)
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    return app

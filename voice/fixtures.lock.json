@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "path": "russian.wav",
+      "url": "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/example.wav",
+      "sha256": "d8aaaa18a5098d7c6de0595ae7ac1e64cacd0d4022af3595213bdaf23be77e69",
+      "bytes": 361324,
+      "license": "Public GigaAM example; audio license not separately stated"
+    },
+    {
+      "path": "mycroft.wav",
+      "url": "https://raw.githubusercontent.com/dscripka/openWakeWord/c8ef6912c5feccf1037b852d9bc6c7ed644135ba/tests/data/hey_mycroft_test.wav",
+      "sha256": "8d728ce1dbd54a97c6cddf0c80acec3113285407a967368f4abe476119c1a8c6",
+      "bytes": 30508,
+      "license": "Apache-2.0 repository test fixture"
+    },
+    {
+      "path": "hey_mycroft_v0.1.onnx",
+      "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_mycroft_v0.1.onnx",
+      "sha256": "c2a311e8fa1338de89c31b3b46dc4dffd4af2f9a8d6ddead48893c2d301b1f18",
+      "bytes": 857691,
+      "license": "CC-BY-NC-SA-4.0"
+    }
+  ]
+}

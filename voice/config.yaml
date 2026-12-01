@@ -1,0 +1,44 @@
+models_dir: /models
+audio:
+  source: none
+  sample_rate: 16000
+  channels: 1
+  format: s16le
+  frame_duration_ms: 20
+  microphone_device: null
+  capture_sample_rate: 48000
+  capture_channels: 1
+  wav_path: null
+  playback: realtime
+  queue_duration_ms: 2000
+wake_word:
+  enabled: true
+  backend: openwakeword
+  model: hey_jarvis
+  model_path: null
+  threshold: 0.5
+  cooldown_ms: 1500
+vad:
+  backend: silero
+  threshold: 0.5
+  min_speech_ms: 250
+  silence_duration_ms: 800
+  max_speech_ms: 15000
+  speech_start_timeout_ms: 5000
+  pre_roll_ms: 500
+asr:
+  model: gigaam-v4-e2e-rnnt
+  backend: onnx
+  device: cpu
+  quantization: int8_encoder_fp32_decoder
+  threads: 4
+  timeout_seconds: 120
+api:
+  host: 0.0.0.0
+  port: 8000
+  max_upload_bytes: 33554432
+  max_audio_seconds: 60
+  transcribe_max_seconds: 15
+logging:
+  level: INFO
+  log_transcriptions: false
