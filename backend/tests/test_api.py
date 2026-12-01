@@ -18,9 +18,28 @@ def make_app(path: Path, delay=0.01):
 @pytest_asyncio.fixture
 async def client(tmp_path):
     app = make_app(tmp_path)
-    async with app.router.lifespan_context(app):
+    ready = asyncio.Event()
+    stop = asyncio.Event()
+
+    async def serve_lifespan():
+        # pytest-asyncio sets up and tears down fixtures in different tasks;
+        # the MCP SDK's AnyIO task group must enter/exit in the same task.
+        async with app.router.lifespan_context(app):
+            ready.set()
+            await stop.wait()
+
+    task = asyncio.create_task(serve_lifespan())
+    startup = asyncio.create_task(ready.wait())
+    try:
+        await asyncio.wait([task, startup], return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            await task
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             yield client, app.state.service
+    finally:
+        startup.cancel()
+        stop.set()
+        await task
 
 
 async def wait_operation(client, operation_id):

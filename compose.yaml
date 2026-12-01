@@ -10,6 +10,7 @@ services:
       MATTER_MODE: real
       MATTER_SERVER_URL: ws://127.0.0.1:5580/ws
       DATA_DIR: /data
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     volumes:
       - app-data:/data
     depends_on:

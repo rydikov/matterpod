@@ -10,6 +10,7 @@ services:
     environment:
       MATTER_MODE: demo
       DATA_DIR: /data
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     volumes:
       - demo-data:/data
     security_opt:

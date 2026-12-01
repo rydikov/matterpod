@@ -12,72 +12,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
 
-from .adapters import DemoAdapter, MatterAdapter, RealMatterAdapter
+from .adapters import DemoAdapter, RealMatterAdapter
+from .mcp_api import create_mcp_server, transport_security
 from .models import AdapterError, CommissionRequest, DeviceEdit, Operation, PowerRequest
 from .storage import Storage
-
-
-class Service:
-    def __init__(self, storage: Storage, adapter: MatterAdapter, mode: str):
-        self.storage = storage
-        self.adapter = adapter
-        self.mode = mode
-        self.lock = asyncio.Lock()
-        self.listeners: set[asyncio.Queue] = set()
-        self.jobs: dict[str, asyncio.Task] = {}
-
-    async def snapshot(self):
-        return {
-            "status": {"mode": self.mode, "connected": self.adapter.connected, "name": "MatterPod"},
-            "devices": [d.model_dump() for d in await self.storage.devices(self.adapter.connected)],
-            "operations": [o.model_dump() for o in await self.storage.operations()],
-        }
-
-    async def publish(self):
-        payload = await self.snapshot()
-        for queue in tuple(self.listeners):
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait(payload)
-
-    async def changed(self):
-        async with self.lock:
-            if self.adapter.connected:
-                await self.storage.sync(self.adapter.devices())
-            await self.publish()
-
-    async def get_device(self, node_id: str):
-        for device in await self.storage.devices(self.adapter.connected):
-            if device.id == node_id:
-                return device
-        raise HTTPException(404, "Устройство не найдено.")
-
-    def require_connection(self):
-        if not self.adapter.connected:
-            raise AdapterError("Нет соединения с Matter-контроллером. Дождитесь восстановления.")
-
-    async def commission(self, operation: Operation, code: str):
-        try:
-            operation.device_id = await asyncio.wait_for(self.adapter.commission(code), 210)
-            operation.state = "succeeded"
-            operation.message = "Устройство подключено. Задайте название и комнату."
-        except AdapterError as exc:
-            operation.state = "failed"
-            operation.message = exc.message
-        except asyncio.CancelledError:
-            operation.state = "uncertain"
-            operation.message = "Соединение прервано. После восстановления проверьте список устройств перед повторным добавлением."
-        except Exception as exc:
-            # Upstream failures can occur after fabric installation. Never auto-retry.
-            logging.getLogger("matterpod").warning("Commissioning ended (%s)", type(exc).__name__)
-            operation.state = "uncertain"
-            operation.message = "Не удалось подтвердить подключение. Проверьте список устройств, код и окно совместного доступа."
-        finally:
-            code = ""
-            await self.storage.save_operation(operation)
-            await self.changed()
-            self.jobs.pop(operation.id, None)
+from .service import Service
 
 
 def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter_factory=None):
@@ -114,7 +55,8 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
         logging.getLogger("matter_server").setLevel(logging.CRITICAL)
         try:
             await adapter.start(service.changed)
-            yield
+            async with mcp.session_manager.run():
+                yield
         finally:
             for task in list(service.jobs.values()):
                 task.cancel()
@@ -124,6 +66,14 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
             await storage.close()
 
     app = FastAPI(title="MatterPod", version="0.1.0", lifespan=lifespan)
+    mcp = create_mcp_server(lambda: app.state.service)
+    mcp_http = mcp.streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, json_response=True,
+        transport_security=transport_security(),
+    )
+    # An exact ASGI route retains SDK middleware without a mount redirect or
+    # consuming REST/static routes. Its session manager shares this app's lifespan.
+    app.router.routes.append(Route("/mcp", endpoint=mcp_http, methods=["GET", "POST", "DELETE"]))
 
     @app.middleware("http")
     async def same_origin(request: Request, call_next):
@@ -173,21 +123,7 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
 
     @app.post("/api/devices/{node_id}/endpoints/{endpoint}/power")
     async def power(node_id: str, endpoint: int, command: PowerRequest):
-        svc = service()
-        svc.require_connection()
-        device = await svc.get_device(node_id)
-        if not device.available:
-            raise AdapterError("Устройство недоступно. Проверьте питание и подключение к сети.", 409)
-        target = next((ep for ep in device.endpoints if ep.id == endpoint), None)
-        if target is None or not target.on_off:
-            raise AdapterError("Этот канал не поддерживает включение и выключение.", 400)
-        try:
-            await asyncio.wait_for(svc.adapter.power(node_id, endpoint, command.on), 15)
-        except AdapterError:
-            raise
-        except (Exception, asyncio.CancelledError):
-            raise AdapterError("Нет подтверждения команды. Проверьте состояние устройства.", 504) from None
-        return await svc.get_device(node_id)
+        return await service().set_device_power(node_id, endpoint, command.on)
 
     @app.delete("/api/devices/{node_id}")
     async def remove(node_id: str):

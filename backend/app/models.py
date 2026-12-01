@@ -2,11 +2,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+DeviceKind = Literal["light", "outlet", "switch", "sensor", "other"]
+PowerKind = Literal["light", "outlet", "switch", "all"]
+
 
 class Endpoint(BaseModel):
     id: int
     name: str
-    kind: Literal["light", "outlet", "switch", "sensor", "other"] = "other"
+    kind: DeviceKind = "other"
     on_off: bool = False
     power: bool | None = None
 
@@ -59,7 +62,31 @@ class Operation(BaseModel):
 
 
 class AdapterError(Exception):
-    def __init__(self, message: str, status: int = 503):
+    def __init__(self, message: str, status: int = 503, code: str = "adapter_error"):
         super().__init__(message)
         self.message = message
         self.status = status
+        self.code = code
+
+
+class ControlErrorInfo(BaseModel):
+    code: str
+    message: str
+
+
+class ChannelPowerResult(BaseModel):
+    device_id: str
+    endpoint_id: int
+    success: bool
+    confirmed_power: bool | None = None
+    error: ControlErrorInfo | None = None
+
+
+class RoomPowerResult(BaseModel):
+    room: str
+    kind: PowerKind
+    on: bool
+    matched: int
+    succeeded: int
+    failed: int
+    results: list[ChannelPowerResult]

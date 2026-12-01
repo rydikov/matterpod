@@ -221,7 +221,7 @@ class RealMatterAdapter:
 
     def _client(self):
         if not self.connected or self.client is None:
-            raise AdapterError("Нет соединения с Matter-контроллером.")
+            raise AdapterError("Нет соединения с Matter-контроллером.", 503, "controller_unavailable")
         return self.client
 
     async def commission(self, code: str):
@@ -238,7 +238,7 @@ class RealMatterAdapter:
         path = f"{endpoint}/6/0"
         values = await client.read_attribute(int(node_id), path)
         if values.get(path) is not on:
-            raise AdapterError("Устройство не подтвердило новое состояние. Обновите данные.", 504)
+            raise AdapterError("Устройство не подтвердило новое состояние. Обновите данные.", 504, "command_unconfirmed")
         client.get_node(int(node_id)).update_attribute(path, values[path])
         await self.changed()
 
