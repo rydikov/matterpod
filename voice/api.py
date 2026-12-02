@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
@@ -15,6 +16,7 @@ from .audio import HttpAudioSource
 from .backends import load_components
 from .config import Config, load_config
 from .contracts import VoiceError
+from .intent import IntentResult
 from .observability import configure_logging
 from .service import VoiceService
 
@@ -82,6 +84,11 @@ async def until_disconnect(request, operation):
                 await task
 
 
+class IntentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    text: str = Field(min_length=1, max_length=512)
+
+
 def create_app(config: Config | None = None, *, component_loader=load_components):
     cfg = config or load_config()
 
@@ -114,6 +121,10 @@ def create_app(config: Config | None = None, *, component_loader=load_components
     async def health():
         svc = app.state.service
         return JSONResponse({"ok": svc.ready, "models_ready": svc.models_ready, "error": svc.status()["error"]}, status_code=200 if svc.ready else 503)
+
+    @app.post("/api/v1/intent", response_model=IntentResult)
+    async def intent(body: IntentRequest):
+        return await asyncio.to_thread(app.state.service.intent_recognizer.recognize, body.text)
 
     @app.get("/status")
     async def status():

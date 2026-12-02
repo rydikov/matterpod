@@ -14,3 +14,4 @@ python-multipart==0.0.34
 requests==2.34.2
 scikit-learn==1.9.1
 tqdm==4.70.1
+hassil==3.13.1

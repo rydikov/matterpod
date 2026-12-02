@@ -1,0 +1,71 @@
+language: ru
+skip_words: [пожалуйста]
+expansion_rules:
+  enable: "(включи|включить|зажги)"
+  disable: "(выключи|выключить|погаси)"
+  set: "(поставь|установи|выставь|задай)"
+  percent_unit: "(процент|процента|процентов|%)"
+  light_target: "{light:alias} [{room}]"
+  cover_target: "{cover:alias} [{room}]"
+  climate_target: "{climate:alias} [{room}]"
+lists:
+  percent:
+    range: {from: 0, to: 100}
+  kelvin:
+    range: {from: 2000, to: 6500, words: false}
+  spoken_kelvin:
+    range: {from: 2000, to: 6500, step: 100, digits: false}
+  warmth:
+    values:
+      - {in: "(теплый|тёплый)", out: 2700}
+      - {in: нейтральный, out: 4000}
+      - {in: холодный, out: 6500}
+  degrees:
+    range: {from: 16, to: 30}
+  mode:
+    values:
+      - {in: "(нагрев|обогрев|отопление)", out: heat}
+      - {in: охлаждение, out: cool}
+      - {in: "(авто|автоматический режим)", out: auto}
+intents:
+  light.turn_on:
+    data:
+      - sentences: ["<enable> <light_target>"]
+  light.turn_off:
+    data:
+      - sentences: ["<disable> <light_target>"]
+  light.set_brightness:
+    data:
+      - sentences:
+          - "<set> яркость [{light:alias}] [{room}] [на] {percent:brightness_pct} [<percent_unit>]"
+          - "<set> яркость [на] {percent:brightness_pct} [<percent_unit>] {room}"
+          - "(сделай|выставь) <light_target> на {percent:brightness_pct} [<percent_unit>]"
+  light.set_color_temperature:
+    data:
+      - sentences:
+          - "<set> цветовую температуру [{light:alias}] [{room}] [на] ({kelvin:color_temperature_k}|{spoken_kelvin:color_temperature_k}) (кельвин|кельвина|кельвинов|к)"
+          - "<set> {warmth:color_temperature_k} свет [{room}]"
+  cover.open:
+    data:
+      - sentences: ["(открой|раздвинь) <cover_target>"]
+  cover.close:
+    data:
+      - sentences: ["(закрой|задерни|задёрни) <cover_target>"]
+  cover.set_position:
+    data:
+      - sentences: ["(открой|приоткрой) <cover_target> на {percent:position_pct} [<percent_unit>]"]
+  climate.turn_on:
+    data:
+      - sentences: ["(включи|включить) <climate_target>"]
+  climate.turn_off:
+    data:
+      - sentences: ["(выключи|выключить) <climate_target>"]
+  climate.set_temperature:
+    data:
+      - sentences:
+          - "<set> температуру [{room}] [на] {degrees:temperature_c} [(градус|градуса|градусов)]"
+          - "<set> <climate_target> на {degrees:temperature_c} [(градус|градуса|градусов)]"
+          - "<set> температуру [на] {degrees:temperature_c} [(градус|градуса|градусов)] {room}"
+  climate.set_mode:
+    data:
+      - sentences: ["переключи <climate_target> на {mode}", "<set> режим {mode} [{room}]"]

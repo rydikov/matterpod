@@ -24,6 +24,7 @@ services:
       - models:/models:ro
       - audio:/audio:ro
       - ./config.yaml:/app/voice/config.yaml:ro
+      - ./intents:/app/voice/intents:ro
     tmpfs:
       - /tmp:size=67108864,mode=1777
     read_only: true

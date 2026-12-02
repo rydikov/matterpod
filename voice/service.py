@@ -6,6 +6,7 @@ import time
 from .audio import MicrophoneAudioSource, WavAudioSource
 from .backends import load_components
 from .contracts import State, VoiceError
+from .intent import IntentRecognizer
 from .observability import EventBus, Metrics
 from .pipeline import VoicePipeline
 from .scheduler import RecognitionScheduler
@@ -13,6 +14,7 @@ from .scheduler import RecognitionScheduler
 
 class VoiceService:
     def __init__(self, config, component_loader=load_components):
+        self.intent_recognizer = IntentRecognizer()
         self.config, self.component_loader = config, component_loader
         self.metrics = Metrics()
         self.events = EventBus(self.metrics)
@@ -31,7 +33,7 @@ class VoiceService:
         self.sampler = asyncio.create_task(self._sample())
         try:
             components = await asyncio.to_thread(self.component_loader, self.config)
-            self.scheduler = RecognitionScheduler(components.recognizer, self.metrics, self.config.asr.timeout_seconds)
+            self.scheduler = RecognitionScheduler(components.recognizer, self.metrics, self.config.asr.timeout_seconds, self.intent_recognizer)
             self.scheduler.start()
             # Two long-lived detector states, one per admitted stream. GigaAM
             # and the immutable Silero ONNX session are shared, never reloaded.

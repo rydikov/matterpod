@@ -6,6 +6,8 @@ from typing import Protocol
 import numpy as np
 from pydantic import BaseModel
 
+from .intent import IntentResult
+
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 320
 
@@ -37,6 +39,7 @@ class RecognitionResult(BaseModel):
     rtf: float
     queue_duration_ms: float = 0
     processing_duration_ms: float = 0
+    intent_result: IntentResult | None = None
     end_reason: str = "direct"
 
 

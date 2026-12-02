@@ -1,0 +1,30 @@
+# Stable application IDs used by downstream controllers.
+rooms:
+  kitchen: [на кухне, в кухне, кухня]
+  bedroom: [в спальне, спальня]
+  living_room: [в гостиной, в гостинной, в зале, гостиная]
+devices:
+  kitchen_light:
+    domain: light
+    room: kitchen
+    aliases: [свет, света, освещение, освещения, лампу, лампа, лампы, кухонный свет]
+  bedroom_light:
+    domain: light
+    room: bedroom
+    aliases: [свет, света, освещение, освещения, лампу, лампа, лампы, ночник, ночника]
+  living_room_light:
+    domain: light
+    room: living_room
+    aliases: [свет, света, освещение, освещения, лампу, лампа, лампы]
+  living_curtains:
+    domain: cover
+    room: living_room
+    aliases: [шторы, занавески, жалюзи]
+  bedroom_curtains:
+    domain: cover
+    room: bedroom
+    aliases: [шторы, занавески, жалюзи]
+  bedroom_climate:
+    domain: climate
+    room: bedroom
+    aliases: [климат, кондиционер, термостат]
