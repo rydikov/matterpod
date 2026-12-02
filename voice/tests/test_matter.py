@@ -1,0 +1,192 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import httpx2
+import pytest
+
+from voice.api import create_app
+from voice.audio import WavAudioSource
+from voice.config import MatterConfig
+from voice.contracts import RecognitionResult
+from voice.matter import MatterControl
+from .conftest import signal, wav_bytes
+
+
+def device(node="9007199254740993", room="Кухня", name="Люстра", channel=7, kind="light"):
+    return {"id": node, "room": room, "name": name, "available": True, "endpoints": [
+        {"id": channel, "name": "Канал один", "on_off": True, "kind": kind, "power": False}
+    ]}
+
+
+def transcript(text):
+    return RecognitionResult(text=text, model="test", audio_duration_ms=1000, inference_duration_ms=10, rtf=.01)
+
+
+@pytest.fixture
+async def catalog(tmp_path):
+    control = MatterControl(MatterConfig(cache_path=tmp_path / "devices.json"))
+    devices = [device()]
+    get = AsyncMock(side_effect=lambda *_args, **_kw: httpx2.Response(
+        200, json=devices, request=httpx2.Request("GET", "http://local/api/devices")))
+    control.http.get = get
+    assert await control.refresh()
+    try:
+        yield control, devices
+    finally:
+        await control.close()
+
+
+async def test_catalog_updates_and_restart(catalog):
+    control, devices = catalog
+    first = control.recognizer
+    devices[0]["endpoints"][0]["power"] = True
+    devices[0]["available"] = False
+    assert await control.refresh()
+    assert control.recognizer is first
+    assert control.recognize("включи свет на кухне").command.endpoint_id == 7
+    devices[0].update(room="Гостиная", name="Фонарь")
+    assert await control.refresh()
+    assert control.recognize("включи люстра").status == "unknown"
+    assert control.recognize("включи свет на кухне").status == "unknown"
+    assert control.recognize("включи фонарь в гостинной").command.room == "Гостиная"
+    restored = MatterControl(control.config)
+    try:
+        restored.restore()
+        assert restored.status()["devices"] == 1 and not restored.status()["fresh"]
+        restored.http.get = AsyncMock(side_effect=httpx2.ConnectError("unavailable"))
+        restored.call = AsyncMock()
+        assert restored.recognize("включи фонарь").status == "matched"
+        assert (await restored.execute(transcript("включи фонарь"))).code == "catalog_unavailable"
+        restored.call.assert_not_awaited()
+    finally:
+        await restored.close()
+    devices.clear()
+    assert await control.refresh()
+    assert control.status()["devices"] == 0 and control.recognize("включи фонарь").status == "unknown"
+
+
+async def test_room_channel_resolution_and_errors(catalog):
+    control, devices = catalog
+    devices.append(device("5", name="Люстра", channel=8))
+    devices[-1]["available"] = False
+    devices[0]["endpoints"].append(dict(devices[0]["endpoints"][0], id=9, name="Канал два"))
+    devices.append(device("6", name="(бра|торшер)", kind="outlet", channel=2))
+    devices.append(device("8", name="Кнопка", kind="switch", channel=3))
+    assert await control.refresh()
+    control.call = AsyncMock()
+    for phrase, code in [("включи свет на кухне", "ambiguous"), ("включи люстра", "ambiguous"),
+                         ("включи торшер", "unknown"), ("выставь яркость на кухне на 50 процентов", "unsupported"),
+                         ("закрой шторы на кухне", "unsupported"), ("включи кондиционер", "unsupported")]:
+        assert (await control.execute(transcript(phrase))).code == code
+    control.call.assert_not_awaited()
+    assert len(control.recognize("включи люстра").candidates) == 3
+    for phrase, node, endpoint in [("включи канал два", devices[0]["id"], 9),
+                                  ("включи розетку", "6", 2), ("включи выключатель", "8", 3)]:
+        control.call.return_value = SimpleNamespace(is_error=False, structured_content={
+            "mode": "demo", "data": {"device_id": node, "endpoint_id": endpoint, "confirmed_power": True}})
+        assert (await control.execute(transcript(phrase))).status == "confirmed"
+        control.call.assert_awaited_with("set_device_power", {"device_id": node, "endpoint_id": endpoint, "on": True})
+    rows = {"failed": 1, "succeeded": 2, "results": [{"device_id": "5", "success": False}]}
+    control.call.return_value = SimpleNamespace(is_error=True, structured_content={
+        "mode": "demo", "data": rows, "error": {"code": "partial_failure"}})
+    result = await control.execute(transcript("выключи весь свет на кухне"))
+    assert result.status == "partial_failure" and result.data == rows
+    control.call.assert_awaited_with("set_room_power", {"room": "Кухня", "kind": "light", "on": False})
+    row = {"device_id": "5", "endpoint_id": 8, "success": True, "confirmed_power": False}
+    group = {"room": "Кухня", "kind": "light", "on": False, "failed": 0, "succeeded": 1, "matched": 1, "results": [row]}
+    control.call.return_value = SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": group})
+    assert (await control.execute(transcript("выключи весь свет на кухне"))).status == "confirmed"
+    row["confirmed_power"] = True
+    assert (await control.execute(transcript("выключи весь свет на кухне"))).status == "unconfirmed"
+    control.call.return_value = SimpleNamespace(is_error=True, structured_content={
+        "mode": "real", "error": {"code": "device_unavailable"}})
+    assert (await control.execute(transcript("включи канал два"))).status == "failed"
+    control.call.reset_mock()
+    control.call.side_effect = TimeoutError()
+    assert (await control.execute(transcript("включи канал два"))).status == "unconfirmed"
+    control.call.assert_awaited_once()
+    control.last_sync -= 61
+    control.http.get.side_effect = httpx2.ConnectError("offline")
+    assert (await control.execute(transcript("включи канал два"))).code == "catalog_unavailable"
+    control.call.assert_awaited_once()
+
+
+async def test_audio_execution_requires_own_wake(config, components, catalog, monkeypatch):
+    control, devices = catalog
+    config.wake_word.enabled = True
+    config.matter.enabled = True
+    monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+    control.call = AsyncMock(return_value=SimpleNamespace(is_error=False, structured_content={
+        "mode": "demo", "data": {"device_id": devices[0]["id"], "endpoint_id": 7, "confirmed_power": True}}))
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        async def upload(path, *parts):
+            return await client.post("/api/v1/" + path, files={"file": ("command.wav", wav_bytes(signal(*parts)))})
+        wake, speech, pause = (80, 25000), (320, 4000), (200, 0)
+        path = "pipeline?execute=true"
+        assert (await client.post("/api/v1/intent", json={"text": "включи свет на кухне"})).json()["status"] == "matched"
+        await upload("transcribe", speech)
+        await upload("pipeline", wake, speech, pause)
+        await upload("wake-word", wake)
+        await upload(path, speech, (240, 0), wake, (500, 0))
+        await upload(path, wake, (640, 0), speech, pause)
+        service = app.state.service
+        await service.background_pipeline.run(WavAudioSource(signal(wake, (80, 0))))
+        await upload(path, speech, pause)
+        control.call.assert_not_awaited()
+        results = (await upload(path, wake, speech, pause, speech, pause)).json()["results"]
+        assert len(results) == 1 and results[0]["execution"]["status"] == "confirmed"
+        assert max(components.recognizer.calls[-1]) < 20000
+        control.call.assert_awaited_once()
+        devices.append(device("2"))
+        assert await control.refresh()
+        results = (await upload(path, wake, speech, pause, speech, pause)).json()["results"]
+        assert len(results) == 1 and results[0]["execution"]["code"] == "ambiguous"
+        control.call.assert_awaited_once()
+        config.wake_word.enabled = False
+        response = await upload(path, wake, speech, pause)
+        assert response.status_code == 409 and response.json()["error"]["code"] == "wake_word_required"
+        control.call.assert_awaited_once()
+
+
+async def test_microphone_wake_is_not_shared_with_http(config, components, catalog, monkeypatch):
+    control, devices = catalog
+    wake_sent, resume = asyncio.Event(), asyncio.Event()
+
+    class TestMicrophone(WavAudioSource):
+        ready = True
+
+        def __init__(self, _):
+            super().__init__(signal((80, 25000), (320, 4000), (200, 0)))
+
+        async def __aiter__(self):
+            async for packet in super().__aiter__():
+                if packet.offset == 1280:
+                    wake_sent.set()
+                    await resume.wait()
+                yield packet
+
+    config.audio.source = "microphone"
+    config.matter.enabled = config.wake_word.enabled = True
+    monkeypatch.setattr("voice.service.MicrophoneAudioSource", TestMicrophone)
+    monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+    control.call = AsyncMock(return_value=SimpleNamespace(is_error=False, structured_content={
+        "mode": "demo", "data": {"device_id": devices[0]["id"], "endpoint_id": 7, "confirmed_power": True}}))
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        await asyncio.wait_for(wake_sent.wait(), 5)
+        svc = app.state.service
+        events = svc.events.subscribe()
+        response = await client.post("/api/v1/pipeline?execute=true", files={
+            "file": ("no-wake.wav", wav_bytes(signal((320, 4000), (200, 0))))})
+        assert response.json()["results"] == []
+        control.call.assert_not_awaited()
+        resume.set()
+        await asyncio.wait_for(svc.background, 5)
+        control.call.assert_awaited_once()
+        executions = [e for e in (events.get_nowait() for _ in range(events.qsize())) if e["event"] == "execution"]
+        assert len(executions) == 1 and executions[0]["status"] == "confirmed"

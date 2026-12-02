@@ -7,6 +7,7 @@ from .audio import MicrophoneAudioSource, WavAudioSource
 from .backends import load_components
 from .contracts import State, VoiceError
 from .intent import IntentRecognizer
+from .matter import MatterControl
 from .observability import EventBus, Metrics
 from .pipeline import VoicePipeline
 from .scheduler import RecognitionScheduler
@@ -14,7 +15,8 @@ from .scheduler import RecognitionScheduler
 
 class VoiceService:
     def __init__(self, config, component_loader=load_components):
-        self.intent_recognizer = IntentRecognizer()
+        self.matter = MatterControl(config.matter) if config.matter.enabled else None
+        self.intent_recognizer = self.matter or IntentRecognizer()
         self.config, self.component_loader = config, component_loader
         self.metrics = Metrics()
         self.events = EventBus(self.metrics)
@@ -32,6 +34,8 @@ class VoiceService:
     async def start(self):
         self.sampler = asyncio.create_task(self._sample())
         try:
+            if self.matter:
+                await self.matter.start()
             components = await asyncio.to_thread(self.component_loader, self.config)
             self.scheduler = RecognitionScheduler(components.recognizer, self.metrics, self.config.asr.timeout_seconds, self.intent_recognizer)
             self.scheduler.start()
@@ -39,10 +43,12 @@ class VoiceService:
             # and the immutable Silero ONNX session are shared, never reloaded.
             wake_http = await asyncio.to_thread(components.wake_factory)
             wake_background = await asyncio.to_thread(components.wake_factory)
-            self.http_pipeline = VoicePipeline(self.config, wake_http, components.vad_factory(), self.scheduler, self.metrics)
+            executor = self.matter.execute if self.matter else None
+            self.http_pipeline = VoicePipeline(self.config, wake_http, components.vad_factory(), self.scheduler,
+                                               self.metrics, executor=executor)
             self.background_pipeline = VoicePipeline(
                 self.config, wake_background, components.vad_factory(), self.scheduler, self.metrics,
-                source_name="background", emit=self.events.publish,
+                source_name="background", emit=self.events.publish, executor=executor,
             )
             self.models_ready = True
             if self.config.audio.source != "none":
@@ -68,6 +74,7 @@ class VoiceService:
             "ready": self.ready, "models_ready": self.models_ready,
             "model": self.config.asr.model, "backend": self.config.asr.backend,
             "device": "cpu", "quantization": self.config.asr.quantization,
+            "catalog": self.matter.status() if self.matter else {"enabled": False},
             "audio_source": self.config.audio.source,
             "sample_rate": 16000, "channels": 1, "format": "s16le",
             "state": self.background_pipeline.state if self.background_pipeline else State.IDLE,
@@ -106,7 +113,8 @@ class VoiceService:
                         self.config.api.max_audio_seconds,
                     )
                 self.source_error = None
-                await self.background_pipeline.run(self.source, collect_results=False)
+                execute = self.config.audio.source == "microphone" and self.config.wake_word.enabled and self.matter is not None
+                await self.background_pipeline.run(self.source, collect_results=False, execute=execute)
                 self.events.publish("source_completed", {"source": self.config.audio.source})
                 return
             except asyncio.CancelledError:
@@ -137,4 +145,6 @@ class VoiceService:
             self.sampler.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.sampler
+        if self.matter:
+            await self.matter.close()
         self.events.close()

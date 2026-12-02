@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 from pydantic import BaseModel
@@ -27,6 +27,14 @@ class AudioFrame:
     offset: int
 
 
+class ExecutionResult(BaseModel):
+    status: Literal["confirmed", "partial_failure", "failed", "unconfirmed", "skipped"]
+    mode: Literal["demo", "real"] | None = None
+    code: str | None = None
+    # Structured result of the controller's power tool (including each room channel).
+    data: dict | None = None
+
+
 class RecognitionResult(BaseModel):
     success: bool = True
     text: str
@@ -40,6 +48,7 @@ class RecognitionResult(BaseModel):
     queue_duration_ms: float = 0
     processing_duration_ms: float = 0
     intent_result: IntentResult | None = None
+    execution: ExecutionResult | None = None
     end_reason: str = "direct"
 
 

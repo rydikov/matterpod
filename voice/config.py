@@ -73,7 +73,15 @@ class LogConfig(Settings):
     log_transcriptions: bool = False
 
 
+class MatterConfig(Settings):
+    enabled: bool = True
+    base_url: str = "http://127.0.0.1:8080"
+    refresh_seconds: int = Field(default=30, ge=1, le=3600)
+    cache_path: Path = Path("/catalog/devices.json")
+
+
 class Config(Settings):
+    matter: MatterConfig = Field(default_factory=MatterConfig)
     models_dir: Path = Path("models")
     audio: AudioConfig = Field(default_factory=AudioConfig)
     wake_word: WakeConfig = Field(default_factory=WakeConfig)

@@ -1,5 +1,15 @@
 name: matterpod
 services:
+  voice:
+    extends:
+      file: voice/docker-compose.yml
+      service: voice
+
+  prepare-models:
+    extends:
+      file: voice/docker-compose.yml
+      service: prepare-models
+
   app:
     build: .
     image: matterpod:0.1.0
@@ -10,7 +20,7 @@ services:
       MATTER_MODE: real
       MATTER_SERVER_URL: ws://127.0.0.1:5580/ws
       DATA_DIR: /data
-      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_ALLOWED_HOSTS: "host.docker.internal:8080,${MCP_ALLOWED_HOSTS:-}"
     volumes:
       - app-data:/data
     depends_on:
@@ -38,3 +48,10 @@ services:
 volumes:
   app-data:
   matter-data:
+  # Reuse the volumes created by the standalone voice Compose project.
+  models:
+    name: matterpod-voice_models
+  audio:
+    name: matterpod-voice_audio
+  catalog:
+    name: matterpod-voice_catalog

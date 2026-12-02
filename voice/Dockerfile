@@ -11,7 +11,7 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install -r /app/voice/require
 # openWakeWord declares TFLite unconditionally on Linux. Only its ONNX backend
 # is used; all ONNX runtime dependencies are explicitly installed above.
 RUN groupadd --gid 10002 mattervoice && useradd --uid 10002 --gid mattervoice --no-create-home mattervoice \
-    && mkdir /models /audio && chown mattervoice:mattervoice /models /audio
+    && mkdir /models /audio /catalog && chown mattervoice:mattervoice /models /audio /catalog
 
 FROM base AS test
 COPY voice/requirements-test.txt /app/voice/requirements-test.txt

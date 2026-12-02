@@ -1,0 +1,9 @@
+services:
+  voice:
+    environment:
+      VOICE_MATTER__BASE_URL: http://app:8080
+    networks: [default, demo]
+networks:
+  demo:
+    external: true
+    name: matterpod-demo_default

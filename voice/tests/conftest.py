@@ -39,6 +39,7 @@ class Recognizer:
 def config():
     return Config.model_validate({
         "wake_word": {"enabled": False},
+        "matter": {"enabled": False},
         "vad": {"min_speech_ms": 64, "silence_duration_ms": 96, "pre_roll_ms": 80, "speech_start_timeout_ms": 300},
     })
 

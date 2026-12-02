@@ -69,3 +69,21 @@ intents:
   climate.set_mode:
     data:
       - sentences: ["переключи <climate_target> на {mode}", "<set> режим {mode} [{room}]"]
+  light.room_on:
+    data:
+      - sentences: ["<enable> весь свет {room}"]
+  light.room_off:
+    data:
+      - sentences: ["<disable> весь свет {room}"]
+  outlet.turn_on:
+    data:
+      - sentences: ["включи {outlet:alias} [{room}]"]
+  outlet.turn_off:
+    data:
+      - sentences: ["выключи {outlet:alias} [{room}]"]
+  switch.turn_on:
+    data:
+      - sentences: ["включи {switch:alias} [{room}]"]
+  switch.turn_off:
+    data:
+      - sentences: ["выключи {switch:alias} [{room}]"]

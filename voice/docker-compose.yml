@@ -10,7 +10,12 @@ services:
     restart: unless-stopped
     ports:
       - "${VOICE_BIND_ADDRESS:-127.0.0.1}:${VOICE_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
+      VOICE_MATTER__BASE_URL: ${VOICE_MATTER__BASE_URL:-http://host.docker.internal:8080}
+      VOICE_MATTER__ENABLED:
+      VOICE_MATTER__REFRESH_SECONDS:
       VOICE_CONFIG: /app/voice/config.yaml
       VOICE_MODELS_DIR: /models
       VOICE_AUDIO__SOURCE:
@@ -21,6 +26,7 @@ services:
       VOICE_ASR__THREADS:
       VOICE_LOGGING__LOG_TRANSCRIPTIONS:
     volumes:
+      - catalog:/catalog
       - models:/models:ro
       - audio:/audio:ro
       - ./config.yaml:/app/voice/config.yaml:ro
@@ -61,6 +67,7 @@ services:
     networks: [offline]
 
 volumes:
+  catalog:
   models:
   audio:
 
