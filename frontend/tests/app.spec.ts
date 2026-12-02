@@ -9,7 +9,7 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto("/");
   await expect(
-    page.getByText("Демопространство", { exact: true }),
+    page.getByText("Деморежим · Устройства виртуальные", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Орбитальный свет" }),

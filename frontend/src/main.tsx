@@ -11,9 +11,7 @@ import {
   CircleHelp,
   CircuitBoard,
   Command,
-  Cpu,
   Ellipsis,
-  Fingerprint,
   House,
   Layers3,
   Lightbulb,
@@ -26,7 +24,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  Sparkles,
   Thermometer,
   Wifi,
   WifiOff,
@@ -94,13 +91,11 @@ function DeviceIcon({
 
 function Modal({
   title,
-  eyebrow,
   onClose,
   children,
   wide = false,
 }: {
   title: string;
-  eyebrow: string;
   onClose: () => void;
   children: React.ReactNode;
   wide?: boolean;
@@ -128,10 +123,7 @@ function Modal({
     >
       <div className="modal-inner">
         <header className="modal-header">
-          <div>
-            <span className="eyebrow">{eyebrow}</span>
-            <h2>{title}</h2>
-          </div>
+          <h2>{title}</h2>
           <button
             className="icon-button"
             onClick={onClose}
@@ -143,39 +135,6 @@ function Modal({
         {children}
       </div>
     </dialog>
-  );
-}
-
-function Speaker() {
-  return (
-    <div className="speaker-scene" aria-hidden="true">
-      <div className="scene-grid" />
-      <div className="orbit orbit-one" />
-      <div className="orbit orbit-two" />
-      <div className="satellite satellite-light">
-        <Lightbulb size={20} />
-      </div>
-      <div className="satellite satellite-plug">
-        <Plug size={19} />
-      </div>
-      <div className="speaker-glow" />
-      <div className="speaker">
-        <div className="speaker-top">
-          <span />
-          <span />
-          <span />
-          <span />
-        </div>
-        <div className="speaker-fabric" />
-        <div className="speaker-mark">
-          <AudioLines size={29} />
-        </div>
-        <div className="speaker-rim" />
-      </div>
-      <div className="scene-caption">
-        <span /> MATTERPOD CORE
-      </div>
-    </div>
   );
 }
 
@@ -329,7 +288,6 @@ function DeviceEditor({
   return (
     <Modal
       title="Настройки устройства"
-      eyebrow="ВАШЕ ПРОСТРАНСТВО"
       onClose={onClose}
     >
       <div className="device-summary">
@@ -500,8 +458,7 @@ function CommissionModal({
   }
   return (
     <Modal
-      title={step === 3 ? "Добро пожаловать домой" : "Добавить устройство"}
-      eyebrow="НОВОЕ ПОДКЛЮЧЕНИЕ"
+      title={step === 3 ? "Настройка устройства" : "Добавить устройство"}
       onClose={onClose}
     >
       <div className="stepper">
@@ -630,7 +587,6 @@ function CommissionModal({
             </span>
             <div>
               <strong>Соединение установлено</strong>
-              <p>Осталось добавить немного индивидуальности.</p>
             </div>
           </div>
           <label>
@@ -783,17 +739,6 @@ function App() {
             matter<span className="brand-light">pod</span>
           </span>
         </a>
-        <div className="workspace">
-          <div className="workspace-icon">
-            <House size={19} />
-          </div>
-          <div>
-            <strong>Мой дом</strong>
-            <span>Личное пространство</span>
-          </div>
-          <LockKeyhole size={13} />
-        </div>
-        <span className="nav-heading">ПРОСТРАНСТВО</span>
         <nav aria-label="Основная навигация">
           <button
             className={view === "devices" ? "selected" : ""}
@@ -818,20 +763,6 @@ function App() {
           </button>
         </nav>
         <div className="sidebar-bottom">
-          <div className="local-card">
-            <div className="local-icon">
-              <ShieldCheck size={22} />
-            </div>
-            <strong>Ваш дом. Ваши данные.</strong>
-            <p>
-              Управление устройствами
-              <br />
-              остаётся внутри вашей сети.
-            </p>
-            <span>
-              <span className="status-dot" /> LOCAL FIRST
-            </span>
-          </div>
           <button
             className="system-nav"
             onClick={() => {
@@ -843,10 +774,6 @@ function App() {
             Система
             <ChevronRight size={15} />
           </button>
-          <div className="sidebar-foot">
-            <span>MATTERPOD</span>
-            <span>PROTOTYPE / 0.1</span>
-          </div>
         </div>
       </aside>
       <div className="main-shell">
@@ -891,41 +818,18 @@ function App() {
           </div>
         </header>
         <main>
-          <section className="page-heading">
-            <div>
-              <div className="eyebrow">
-                <span className="little-line" /> CONTROL YOUR SPACE
-              </div>
-              <h1>
-                {view === "devices"
-                  ? "Всё начинается со связи."
-                  : view === "rooms"
-                    ? "У каждой комнаты свой ритм."
-                    : "Новые связи вашего дома."}
-              </h1>
-              <p>
-                {view === "devices"
-                  ? "Ваши устройства. Одна экосистема. Полностью под вашим контролем."
-                  : view === "rooms"
-                    ? "Устройства рядом — в одном пространстве."
-                    : "История добавления устройств в MatterPod."}
-              </p>
-            </div>
-            <span className="edition">
-              HOME HUB <span>01</span>
-            </span>
-          </section>
+          <header className="page-heading">
+            <h1>{view === "devices" ? "Устройства" : view === "rooms" ? "Комнаты" : "Журнал подключений"}</h1>
+            {view === "devices" && (
+              <button className="button primary" onClick={beginAdd} disabled={!connected}>
+                <Plus size={17} /> Добавить устройство
+              </button>
+            )}
+          </header>
           {demo && (
             <div className="demo-banner">
-              <Sparkles size={16} />
-              <span>
-                <strong>Демопространство</strong>
-                <span className="desktop-copy">
-                  {" "}
-                  — познакомьтесь с интерфейсом без реальных устройств.
-                </span>
-              </span>
-              <span className="demo-label">DEMO MODE</span>
+              <CircleHelp size={16} />
+              <span>Деморежим · Устройства виртуальные</span>
             </div>
           )}
           {!online && state && (
@@ -942,41 +846,6 @@ function App() {
           )}
           {view === "devices" && (
             <>
-              <section className="hero">
-                <div className="hero-content">
-                  <div className="hero-eyebrow">
-                    <span className="hero-chip">
-                      <Radio size={12} /> MATTER READY
-                    </span>
-                    <span>ЛОКАЛЬНЫЙ ЦЕНТР УПРАВЛЕНИЯ</span>
-                  </div>
-                  <h2>
-                    Дом на вашей
-                    <br />
-                    <span>волне.</span>
-                  </h2>
-                  <p>
-                    Объедините свет, розетки и другие устройства.
-                    <br className="desktop-copy" /> Простое подключение. Никаких
-                    облачных границ.
-                  </p>
-                  <button
-                    className="button primary hero-button"
-                    onClick={beginAdd}
-                    disabled={!connected}
-                  >
-                    <Plus size={18} /> Добавить устройство
-                  </button>
-                  <div className="hero-caption">
-                    <ShieldCheck size={14} />
-                    <span>Прямое соединение по Matter</span>
-                  </div>
-                </div>
-                <Speaker />
-                <span className="hero-coordinate">
-                  CONNECTED LIVING / EST. 2026
-                </span>
-              </section>
               <section className="stats" aria-label="Состояние дома">
                 <div className="stat">
                   <div className="stat-icon purple">
@@ -988,7 +857,6 @@ function App() {
                       {devices.length.toString().padStart(2, "0")}
                     </strong>
                   </div>
-                  <span className="stat-note">В вашем пространстве</span>
                 </div>
                 <div className="stat">
                   <div className="stat-icon green">
@@ -1026,25 +894,9 @@ function App() {
                     <span>Сейчас включено</span>
                     <strong>{active.toString().padStart(2, "0")}</strong>
                   </div>
-                  <span className="stat-note">Всё под контролем</span>
                 </div>
               </section>
               <section className="devices-section">
-                <div className="section-heading">
-                  <div>
-                    <h2>
-                      Ваши устройства <span>{devices.length}</span>
-                    </h2>
-                    <p>Маленькие связи. Большие возможности.</p>
-                  </div>
-                  <button
-                    className="button secondary add-compact"
-                    onClick={beginAdd}
-                    disabled={!connected}
-                  >
-                    <Plus size={17} /> Добавить
-                  </button>
-                </div>
                 <div className="device-toolbar">
                   <div
                     className="filter-tabs"
@@ -1107,15 +959,15 @@ function App() {
                     <Layers3 size={35} />
                     <h3>
                       {devices.length
-                        ? "Здесь пока ничего нет"
-                        : "Начните с первого устройства"}
+                        ? "Устройства не найдены"
+                        : "Нет подключённых устройств"}
                     </h3>
                     <p>
                       {devices.length
                         ? "Попробуйте изменить поиск или фильтры."
-                        : "Подключите устройство по Matter-коду, чтобы ваш дом стал ближе."}
+                        : "Для подключения нужен Matter-код устройства."}
                     </p>
-                    {devices.length ? (
+                    {devices.length > 0 && (
                       <button
                         className="button secondary"
                         onClick={() => {
@@ -1125,14 +977,6 @@ function App() {
                         }}
                       >
                         Сбросить фильтры
-                      </button>
-                    ) : (
-                      <button
-                        className="button primary"
-                        onClick={beginAdd}
-                        disabled={!connected}
-                      >
-                        <Plus size={17} /> Добавить устройство
                       </button>
                     )}
                   </div>
@@ -1148,17 +992,6 @@ function App() {
                         onEdit={() => setEditId(device.id)}
                       />
                     ))}
-                    <button
-                      className="add-tile"
-                      onClick={beginAdd}
-                      disabled={!connected}
-                    >
-                      <span>
-                        <Plus size={25} />
-                      </span>
-                      <strong>Ещё одна связь</strong>
-                      <p>Добавить Matter-устройство</p>
-                    </button>
                   </div>
                 )}
               </section>
@@ -1166,14 +999,7 @@ function App() {
           )}
           {view === "rooms" && (
             <section className="rooms-section">
-              <div className="section-heading">
-                <div>
-                  <h2>
-                    Ваши комнаты <span>{rooms.length}</span>
-                  </h2>
-                  <p>Назначить комнату можно в настройках любого устройства.</p>
-                </div>
-              </div>
+              <p className="section-hint">Назначить комнату можно в настройках устройства.</p>
               {rooms.length ? (
                 <div className="room-grid">
                   {rooms.map((r, i) => (
@@ -1205,7 +1031,7 @@ function App() {
               ) : (
                 <div className="empty-state">
                   <House size={32} />
-                  <h3>Дом начинается с устройств</h3>
+                  <h3>Комнат пока нет</h3>
                   <p>Добавьте устройство и укажите его комнату.</p>
                   <button
                     className="button primary"
@@ -1220,15 +1046,7 @@ function App() {
           )}
           {view === "history" && (
             <section className="history-section">
-              <div className="section-heading">
-                <div>
-                  <h2>Журнал подключений</h2>
-                  <p>
-                    Последние 30 попыток добавления. Коды подключения не
-                    сохраняются.
-                  </p>
-                </div>
-              </div>
+              <p className="section-hint">Последние 30 попыток подключения. Коды подключения не сохраняются.</p>
               {state?.operations.length ? (
                 <div className="history-list">
                   {state.operations.map((o) => (
@@ -1270,22 +1088,11 @@ function App() {
               ) : (
                 <div className="empty-state">
                   <Activity size={33} />
-                  <h3>Всё только начинается</h3>
-                  <p>Здесь появятся подключения ваших устройств.</p>
+                  <h3>Подключений пока нет</h3>
                 </div>
               )}
             </section>
           )}
-          <footer className="page-footer">
-            <span>
-              <Fingerprint size={15} /> Спроектировано для вашего личного
-              пространства.
-            </span>
-            <span>
-              POWERED BY <strong>matter</strong>
-              <CircuitBoard size={16} />
-            </span>
-          </footer>
         </main>
       </div>
       {pending && !adding && (
@@ -1341,13 +1148,8 @@ function App() {
       {system && (
         <Modal
           title="Система MatterPod"
-          eyebrow="ЛОКАЛЬНЫЙ ЦЕНТР"
           onClose={() => setSystem(false)}
         >
-          <div className="system-visual">
-            <Cpu size={40} strokeWidth={1} />
-            <span>MATTERPOD CORE</span>
-          </div>
           <dl className="system-details">
             <div>
               <dt>Режим работы</dt>
