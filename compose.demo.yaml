@@ -1,5 +1,20 @@
 name: matterpod-demo
 services:
+  voice:
+    extends:
+      file: voice/docker-compose.yml
+      service: voice
+    environment:
+      VOICE_MATTER__BASE_URL: http://app:8080
+    depends_on:
+      app:
+        condition: service_healthy
+
+  prepare-models:
+    extends:
+      file: voice/docker-compose.yml
+      service: prepare-models
+
   app:
     build: .
     image: matterpod:0.1.0
@@ -20,3 +35,8 @@ services:
 
 volumes:
   demo-data:
+  catalog:
+  models:
+    name: matterpod-voice_models
+  audio:
+    name: matterpod-voice_audio

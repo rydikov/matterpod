@@ -163,11 +163,10 @@ docker buildx build --platform linux/arm64 --target runtime \
 docker compose up -d --build
 ```
 
-Для виртуальных устройств запустите отдельную демопанель и добавьте сетевой override голосового сервиса.
+Для виртуальных устройств запустите демостек. В него входят панель и голосовой сервис. Модели берутся из общего тома, а каталог — из API демопанели. Если раньше вы запускали голосовой сервис отдельно, остановите тот экземпляр, чтобы освободить порт 8000.
 
 ```sh
 docker compose -f compose.demo.yaml up -d --build
-docker compose -f voice/docker-compose.yml -f voice/compose.demo.yaml up -d --build voice
 curl -fsS http://127.0.0.1:8000/status
 ```
 
