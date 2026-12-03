@@ -14,3 +14,4 @@ voice/.venv/
 voice/models/
 voice/audio/
 voice/reports/
+/russian.wav
