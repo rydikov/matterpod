@@ -7,7 +7,7 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1440, height: 1100 });
-  await page.goto("/");
+  await page.goto("/devices");
   await expect(
     page.getByText("Деморежим · Устройства виртуальные", { exact: true }),
   ).toBeVisible();
@@ -46,7 +46,7 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
     page.getByRole("heading", { name: "Тестовая лампа" }),
   ).toBeVisible();
   const second = await context.newPage();
-  await second.goto("/");
+  await second.goto("/devices");
   const toggle = page.getByRole("switch", {
     name: "Тестовая лампа: Основной свет",
   });
@@ -74,7 +74,7 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
 test("background operation survives closing the dialog and page reload", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/devices");
   await page
     .getByRole("button", { name: "Добавить устройство", exact: true })
     .click();
@@ -105,7 +105,7 @@ test("mobile: navigation, filters, offline state and pairing failure", async ({
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/");
+  await page.goto("/devices");
   await expect(
     page.getByRole("heading", { name: "Орбитальный свет" }),
   ).toBeVisible();
@@ -124,8 +124,9 @@ test("mobile: navigation, filters, offline state and pairing failure", async ({
     page.getByRole("heading", { name: "Орбитальный свет" }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Открыть меню" }).click();
-  await page.getByRole("button", { name: "Комнаты", exact: true }).click();
+  await page.getByRole("link", { name: "Комнаты", exact: true }).click();
   await page.getByRole("button", { name: /Кабинет Устройств/ }).click();
+  await expect(page).toHaveURL(/\/devices$/);
   await expect(
     page.getByRole("heading", { name: "Рабочая станция" }),
   ).toBeVisible();
@@ -157,15 +158,9 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   let offline = false;
   await page.route("**/api/voice/overview", route => offline
     ? route.fulfill({ status: 503, body: "{}" }) : route.fulfill({ json: sample }));
-  const openVoice = async () => {
-    await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = page.getByRole("navigation");
-    await expect(nav.getByRole("button").first()).toHaveText("Голос");
-    await nav.getByRole("button", { name: "Голос" }).click();
-  };
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Устройства", exact: true })).toBeVisible();
-  await openVoice();
+  await expect(page).toHaveURL(/\/voice$/);
+  await expect(page.getByRole("heading", { name: "Голос", exact: true })).toBeVisible();
   await expect(page.getByText(/Команд пока нет/)).toBeVisible();
   await expect(page.getByText("Микрофон отключён · доступны тесты WAV")).toBeVisible();
   const phrase = "Выключи " + "настольную ".repeat(18) + "лампу";
@@ -181,6 +176,23 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   offline = false;
   await expect(page.getByText(/Показаны последние/)).toHaveCount(0);
   await page.reload();
-  await openVoice();
   await expect(page.getByText("«" + phrase + "»")).toBeVisible();
+});
+
+test("tab URLs support deep links, reload and browser history", async ({ page }) => {
+  const nav = page.getByRole("navigation");
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/voice$/);
+  await expect(nav.getByRole("link").first()).toHaveAttribute("aria-current", "page");
+  for (const [slug, title] of [["devices", "Устройства"], ["rooms", "Комнаты"], ["history", "Журнал подключений"]]) {
+    await nav.locator(`a[href="/${slug}"]`).click();
+    await expect(page).toHaveURL(new RegExp("/" + slug + "$"));
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+    await expect(nav.locator("[aria-current=page]")).toHaveAttribute("href", "/" + slug);
+  }
+  await page.goBack();
+  await expect(page.getByRole("heading", { level: 1, name: "Комнаты" })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("heading", { level: 1, name: "Журнал подключений" })).toBeVisible();
 });

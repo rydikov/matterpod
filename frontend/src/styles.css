@@ -127,7 +127,7 @@ nav {
   flex-direction: column;
   gap: 7px;
 }
-nav button {
+nav a {
   height: 46px;
   border-radius: 8px;
   display: flex;
@@ -141,15 +141,15 @@ nav button {
   padding: 0 14px;
   position: relative;
 }
-nav button:hover {
+nav a:hover {
   background: #ffffff04;
   color: #ded5ee;
 }
-nav button.selected {
+nav a[aria-current="page"] {
   background: linear-gradient(90deg, #aa80ec20, #aa80ec0b);
   color: #cab0f5;
 }
-nav button.selected:before {
+nav a[aria-current="page"]:before {
   content: "";
   position: absolute;
   left: -22px;
@@ -1399,7 +1399,7 @@ h1 {
     font-size: 24px;
     gap: 7px;
   }
-  nav button.selected:before {
+  nav a[aria-current="page"]:before {
     left: -17px;
   }
   main {
@@ -1457,12 +1457,12 @@ h1 {
   .brand-symbol {
     width: 29px;
   }
-  nav button {
+  nav a {
     font-size: 12px;
     gap: 9px;
     padding: 0 12px;
   }
-  nav button.selected:before {
+  nav a[aria-current="page"]:before {
     left: -12px;
   }
   main {
@@ -1579,11 +1579,11 @@ h1 {
   .brand {
     font-size: 27px;
   }
-  nav button {
+  nav a {
     font-size: 14px;
     gap: 12px;
   }
-  nav button.selected:before {
+  nav a[aria-current="page"]:before {
     left: -22px;
   }
   .nav-backdrop {

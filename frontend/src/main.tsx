@@ -52,8 +52,14 @@ import {
 import VoiceView from "./VoiceView";
 import "./styles.css";
 
-type View = "voice" | "devices" | "rooms" | "history";
-const viewLabels: Record<View, string> = { voice: "Голос", devices: "Устройства", rooms: "Комнаты", history: "Подключения" };
+const viewLabels = { voice: "Голос", devices: "Устройства", rooms: "Комнаты", history: "Подключения" };
+type View = keyof typeof viewLabels;
+const tabs = { voice: AudioLines, devices: Layers3, rooms: House, history: Activity };
+
+function locationView(): View {
+  const slug = window.location.pathname.replace(/^\/|\/$/g, "");
+  return Object.hasOwn(viewLabels, slug) ? slug as View : "voice";
+}
 const kindLabels = {
   light: "Освещение",
   outlet: "Розетка",
@@ -642,7 +648,7 @@ function CommissionModal({
 function App() {
   const [state, setState] = useState<State | null>(null);
   const [online, setOnline] = useState(false);
-  const [view, setView] = useState<View>("devices");
+  const [view, setView] = useState<View>(locationView);
   const [query, setQuery] = useState("");
   const [room, setRoom] = useState("Все комнаты");
   const [filter, setFilter] = useState("all");
@@ -656,6 +662,21 @@ function App() {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState("");
   const [toastError, setToastError] = useState(false);
+
+  useEffect(() => {
+    if (window.location.pathname === "/") {
+      window.history.replaceState(window.history.state, "", "/voice" + window.location.search + window.location.hash);
+    }
+    const onPopState = () => {
+      setView(locationView());
+      setMenu(false);
+      setAdding(false);
+      setEditId(null);
+      setSystem(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
     const source = new EventSource("/api/events");
@@ -706,6 +727,9 @@ function App() {
     setAdding(true);
   }
   function navigate(next: View) {
+    if (next !== locationView()) {
+      window.history.pushState(null, "", "/" + next);
+    }
     setView(next);
     setMenu(false);
   }
@@ -742,30 +766,21 @@ function App() {
           </span>
         </a>
         <nav aria-label="Основная навигация">
-          <button className={view === "voice" ? "selected" : ""} onClick={() => navigate("voice")}>
-            <AudioLines size={19} /> Голос
-          </button>
-          <button
-            className={view === "devices" ? "selected" : ""}
-            onClick={() => navigate("devices")}
-          >
-            <Layers3 size={19} />
-            Устройства<span className="nav-count">{devices.length}</span>
-          </button>
-          <button
-            className={view === "rooms" ? "selected" : ""}
-            onClick={() => navigate("rooms")}
-          >
-            <House size={19} />
-            Комнаты
-          </button>
-          <button
-            className={view === "history" ? "selected" : ""}
-            onClick={() => navigate("history")}
-          >
-            <Activity size={19} />
-            Подключения{pending && <span className="pending-dot" />}
-          </button>
+          {(Object.keys(tabs) as View[]).map((tab) => {
+            const Icon = tabs[tab];
+            return (
+              <a key={tab} href={`/${tab}`} aria-current={view === tab ? "page" : undefined}
+                onClick={(event) => {
+                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                  event.preventDefault();
+                  navigate(tab);
+                }}>
+                <Icon size={19} />{viewLabels[tab]}
+                {tab === "devices" && <span className="nav-count">{devices.length}</span>}
+                {tab === "history" && pending && <span className="pending-dot" />}
+              </a>
+            );
+          })}
         </nav>
         <div className="sidebar-bottom">
           <button
@@ -1010,7 +1025,7 @@ function App() {
                         setRoom(r);
                         setFilter("all");
                         setQuery("");
-                        setView("devices");
+                        navigate("devices");
                       }}
                     >
                       <div className="room-art">

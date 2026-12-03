@@ -15,12 +15,21 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
+from starlette.types import Scope
 
 from .adapters import DemoAdapter, RealMatterAdapter
 from .mcp_api import create_mcp_server, transport_security
 from .models import AdapterError, CommissionRequest, DeviceEdit, Operation, PowerRequest
 from .storage import Storage
 from .service import Service
+
+
+class PanelFiles(StaticFiles):
+    def get_path(self, scope: Scope) -> str:
+        path = super().get_path(scope)
+        if path in {"voice", "devices", "rooms", "history"}:
+            return "index.html"
+        return path
 
 
 def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter_factory=None):
@@ -201,7 +210,7 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
 
     static_dir = Path(os.getenv("STATIC_DIR", str(Path(__file__).resolve().parents[2] / "frontend" / "dist")))
     if static_dir.is_dir():
-        app.mount("/", StaticFiles(directory=static_dir, html=True), name="frontend")
+        app.mount("/", PanelFiles(directory=static_dir, html=True), name="frontend")
     return app
 
 
