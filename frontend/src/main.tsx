@@ -49,9 +49,11 @@ import {
   type Operation,
   type State,
 } from "./api";
+import VoiceView from "./VoiceView";
 import "./styles.css";
 
-type View = "devices" | "rooms" | "history";
+type View = "voice" | "devices" | "rooms" | "history";
+const viewLabels: Record<View, string> = { voice: "Голос", devices: "Устройства", rooms: "Комнаты", history: "Подключения" };
 const kindLabels = {
   light: "Освещение",
   outlet: "Розетка",
@@ -740,6 +742,9 @@ function App() {
           </span>
         </a>
         <nav aria-label="Основная навигация">
+          <button className={view === "voice" ? "selected" : ""} onClick={() => navigate("voice")}>
+            <AudioLines size={19} /> Голос
+          </button>
           <button
             className={view === "devices" ? "selected" : ""}
             onClick={() => navigate("devices")}
@@ -789,13 +794,7 @@ function App() {
             <House size={15} />
             <span>Мой дом</span>
             <ChevronRight size={13} />
-            <strong>
-              {view === "devices"
-                ? "Устройства"
-                : view === "rooms"
-                  ? "Комнаты"
-                  : "Подключения"}
-            </strong>
+            <strong>{viewLabels[view]}</strong>
           </div>
           <div className="topbar-right">
             <span
@@ -819,7 +818,7 @@ function App() {
         </header>
         <main>
           <header className="page-heading">
-            <h1>{view === "devices" ? "Устройства" : view === "rooms" ? "Комнаты" : "Журнал подключений"}</h1>
+            <h1>{view === "history" ? "Журнал подключений" : viewLabels[view]}</h1>
             {view === "devices" && (
               <button className="button primary" onClick={beginAdd} disabled={!connected}>
                 <Plus size={17} /> Добавить устройство
@@ -844,6 +843,7 @@ function App() {
               запуск и сеть Debian.
             </div>
           )}
+          {view === "voice" && <VoiceView />}
           {view === "devices" && (
             <>
               <section className="stats" aria-label="Состояние дома">

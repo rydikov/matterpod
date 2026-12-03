@@ -106,3 +106,54 @@ async def test_missing_models_diagnostic_no_download(config):
         assert health.status_code == 503 and health.json()["error"] == "models_missing"
         assert (await http.post("/api/v1/transcribe", files={"file": ("x", b"bad")})).status_code == 503
         assert (await http.get("/status")).json()["state"] == "IDLE"
+
+
+async def test_overview_journals_attempts_once_and_excludes_direct_tests(config, components):
+    config.wake_word.enabled = True
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as http:
+        async def upload(endpoint, *parts):
+            return await http.post("/api/v1/" + endpoint, files={"file": ("cmd.wav", wav_bytes(signal(*parts)))})
+
+        await http.post("/api/v1/intent", json={"text": "включи свет"})
+        await upload("transcribe", (400, 4000))
+        await upload("wake-word", (80, 25000))
+        assert (await http.get("/api/v1/overview")).json()["entries"] == []
+        await upload("pipeline", (400, 4000), (200, 0))
+        await upload("pipeline", (80, 25000), (500, 0))
+        await upload("pipeline", (80, 25000), (400, 4000), (200, 0))
+        response = await http.get("/api/v1/overview")
+        assert response.headers["cache-control"] == "no-store"
+        overview = response.json()
+        assert overview["last_activation"]["source"] == "http_wav"
+        rows = overview["entries"]
+        assert [r["code"] for r in rows] == ["wake_not_detected", "speech_start_timeout", None]
+        assert rows[2]["outcome"] == "diagnostic" and rows[2]["text"] == "включи свет на кухне"
+        assert len({r["id"] for r in rows}) == 3
+        assert [r["at"] for r in rows] == sorted(r["at"] for r in rows)
+        assert (await http.get("/api/v1/overview")).json()["entries"] == rows
+
+
+def test_journal_retains_latest_hundred():
+    from voice.journal import VoiceJournal
+    journal = VoiceJournal()
+    for i in range(105):
+        journal.record("http_wav", code=str(i))
+    assert [r["code"] for r in journal.entries] == [str(i) for i in range(5, 105)]
+    assert not VoiceJournal().entries
+
+
+def test_journal_keeps_partial_group_channel_results():
+    from voice.contracts import ExecutionResult, RecognitionResult
+    from voice.journal import VoiceJournal
+    result = RecognitionResult(text="погаси весь свет в гостиной", model="test",
+                               audio_duration_ms=1000, inference_duration_ms=10, rtf=.01)
+    result.execution = ExecutionResult(status="partial_failure", mode="demo", code="partial_failure", data={
+        "results": [{"device_id": "101", "endpoint_id": 3, "success": True},
+                    {"device_id": "102", "endpoint_id": 4, "success": False, "error": {"code": "device_unavailable"}}]})
+    journal = VoiceJournal()
+    journal.record("microphone", result=result)
+    row = journal.entries[0]
+    assert row["outcome"] == "partial_failure" and row["mode"] == "demo"
+    assert row["channels"] == [{"device": "101", "endpoint_id": 3, "success": True, "code": None},
+                               {"device": "102", "endpoint_id": 4, "success": False, "code": "device_unavailable"}]

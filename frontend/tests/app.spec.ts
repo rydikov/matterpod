@@ -145,3 +145,42 @@ test("mobile: navigation, filters, offline state and pairing failure", async ({
   await expect(page.getByText(/Устройство не найдено. Откройте/)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("mobile-dialog.png") });
 });
+
+test("voice page shows the journal on mobile, survives reconnect and reload", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const entries: object[] = [];
+  const sample = {
+    status: { ready: true, models_ready: true, audio_source: "none", state: "IDLE", http_state: "IDLE",
+      http_busy: false, catalog: { fresh: true, devices: 4 }, error: null },
+    wake_word: { enabled: true, model: "hey_jarvis" }, last_activation: null, entries,
+  };
+  let offline = false;
+  await page.route("**/api/voice/overview", route => offline
+    ? route.fulfill({ status: 503, body: "{}" }) : route.fulfill({ json: sample }));
+  const openVoice = async () => {
+    await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = page.getByRole("navigation");
+    await expect(nav.getByRole("button").first()).toHaveText("Голос");
+    await nav.getByRole("button", { name: "Голос" }).click();
+  };
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Устройства", exact: true })).toBeVisible();
+  await openVoice();
+  await expect(page.getByText(/Команд пока нет/)).toBeVisible();
+  await expect(page.getByText("Микрофон отключён · доступны тесты WAV")).toBeVisible();
+  const phrase = "Выключи " + "настольную ".repeat(18) + "лампу";
+  entries.push({ id: "1", at: new Date().toISOString(), source: "http_wav", text: phrase, code: "ambiguous",
+    outcome: "skipped", mode: null, channels: [], intent: { command: null, candidates: ["Кухня", "Спальня"].map((room, i) =>
+      ({ intent: "light.turn_off", room, device: String(i), endpoint_id: 1, device_name: "Лампа", endpoint_name: null, parameters: {} })) } });
+  await expect(page.getByText("Несколько подходящих каналов")).toBeVisible();
+  await expect(page.getByText(/Спальня.*канал 1/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  offline = true;
+  await expect(page.getByText(/Показаны последние/)).toBeVisible();
+  await expect(page.getByText("«" + phrase + "»")).toBeVisible();
+  offline = false;
+  await expect(page.getByText(/Показаны последние/)).toHaveCount(0);
+  await page.reload();
+  await openVoice();
+  await expect(page.getByText("«" + phrase + "»")).toBeVisible();
+});

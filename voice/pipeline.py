@@ -12,9 +12,11 @@ from .contracts import ExecutionResult, SAMPLE_RATE, State, VoiceError
 
 
 class VoicePipeline:
-    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None, executor=None):
+    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None, executor=None, journal=None):
         self.config, self.wake, self.vad = config, wake, vad
         self.scheduler, self.metrics = scheduler, metrics
+        self.journal = journal
+        self.journal_source = "http_wav" if source_name == "http" else config.audio.source
         self.executor = executor
         self.source_name = source_name
         self.emit = emit or (lambda kind, data: None)
@@ -84,6 +86,8 @@ class VoicePipeline:
             else:
                 result.execution = await self.executor(result)
         self.transition(State.COMPLETED)
+        if self.journal:
+            self.journal.record(self.journal_source, result=result)
         self.emit("recognition", result.model_dump())
         if result.execution is not None:
             self.emit("execution", {"intent_result": result.intent_result.model_dump(), **result.execution.model_dump()})
@@ -112,6 +116,8 @@ class VoicePipeline:
                 self.silence = 0
                 self.transition(State.RECORDING)
             elif (offset + count - self.wait_started) * 1000 >= cfg.speech_start_timeout_ms * SAMPLE_RATE:
+                if self.activated and self.journal:
+                    self.journal.record(self.journal_source, code="speech_start_timeout")
                 self.error(VoiceError("speech_start_timeout", "No speech after activation"))
                 self.idle()
         elif self.state == State.RECORDING:
@@ -136,6 +142,7 @@ class VoicePipeline:
         results, activations = [], []
         recognition = None
         last_end = 0
+        had_wake = False
 
         async def finish():
             nonlocal recognition
@@ -147,6 +154,8 @@ class VoicePipeline:
                 self.error(exc)
                 if self.source_name == "http":
                     raise
+                if self.journal:
+                    self.journal.record(self.journal_source, code=exc.code, outcome="failed")
             finally:
                 recognition = None
                 self.idle()
@@ -173,6 +182,9 @@ class VoicePipeline:
                                 self.cooldown_until = last_end + self.config.wake_word.cooldown_ms * SAMPLE_RATE // 1000
                                 event = {"model": self.config.wake_word.model, "confidence": score, "audio_position_ms": last_end * 1000 / SAMPLE_RATE}
                                 self.metrics.wakes.labels(self.source_name).inc()
+                                had_wake = True
+                                if self.journal:
+                                    self.journal.wake(self.journal_source)
                                 self.emit("wake_word", event)
                                 logging.getLogger("voice").info("wake_word", extra={"fields": {"source": self.source_name, **event}})
                                 if wake_only:
@@ -205,9 +217,17 @@ class VoicePipeline:
                 if self.state == State.RECORDING:
                     recognition = asyncio.create_task(self.recognize(reason or "end_of_stream", execute))
                     await finish()
+            if self.journal and not wake_only:
+                if self.activated and self.state == State.WAITING_FOR_SPEECH:
+                    self.journal.record(self.journal_source, code="no_speech")
+                elif self.source_name == "http" and not results and not had_wake:
+                    code = "wake_not_detected" if self.config.wake_word.enabled else "no_speech"
+                    self.journal.record(self.journal_source, code=code)
             return activations if wake_only else results
         except VoiceError as exc:
             if self.state != State.IDLE:
+                if self.journal and self.source_name == "background" and (self.activated or self.recorded):
+                    self.journal.record(self.journal_source, code=exc.code, outcome="failed")
                 self.error(exc)
             raise
         finally:

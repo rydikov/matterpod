@@ -7,6 +7,7 @@ from .audio import MicrophoneAudioSource, WavAudioSource
 from .backends import load_components
 from .contracts import State, VoiceError
 from .intent import IntentRecognizer
+from .journal import VoiceJournal
 from .matter import MatterControl
 from .observability import EventBus, Metrics
 from .pipeline import VoicePipeline
@@ -18,6 +19,7 @@ class VoiceService:
         self.matter = MatterControl(config.matter) if config.matter.enabled else None
         self.intent_recognizer = self.matter or IntentRecognizer()
         self.config, self.component_loader = config, component_loader
+        self.journal = VoiceJournal()
         self.metrics = Metrics()
         self.events = EventBus(self.metrics)
         self.admission = asyncio.Lock()
@@ -45,10 +47,10 @@ class VoiceService:
             wake_background = await asyncio.to_thread(components.wake_factory)
             executor = self.matter.execute if self.matter else None
             self.http_pipeline = VoicePipeline(self.config, wake_http, components.vad_factory(), self.scheduler,
-                                               self.metrics, executor=executor)
+                                               self.metrics, executor=executor, journal=self.journal)
             self.background_pipeline = VoicePipeline(
                 self.config, wake_background, components.vad_factory(), self.scheduler, self.metrics,
-                source_name="background", emit=self.events.publish, executor=executor,
+                source_name="background", emit=self.events.publish, executor=executor, journal=self.journal,
             )
             self.models_ready = True
             if self.config.audio.source != "none":
@@ -76,6 +78,7 @@ class VoiceService:
             "device": "cpu", "quantization": self.config.asr.quantization,
             "catalog": self.matter.status() if self.matter else {"enabled": False},
             "audio_source": self.config.audio.source,
+            "background_finished": self.config.audio.source == "wav" and self.background is not None and self.background.done(),
             "sample_rate": 16000, "channels": 1, "format": "s16le",
             "state": self.background_pipeline.state if self.background_pipeline else State.IDLE,
             "http_state": self.http_pipeline.state if self.http_pipeline else State.IDLE,

@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+import aiohttp
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -55,7 +57,8 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
         logging.getLogger("matter_server").setLevel(logging.CRITICAL)
         try:
             await adapter.start(service.changed)
-            async with mcp.session_manager.run():
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as http, mcp.session_manager.run():
+                app.state.voice_http = http
                 yield
         finally:
             for task in list(service.jobs.values()):
@@ -103,6 +106,18 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     @app.get("/api/health")
     async def health():
         return {"ok": True, "mode": selected_mode, "matter_connected": service().adapter.connected}
+
+    @app.get("/api/voice/overview")
+    async def voice_overview():
+        base = os.environ.get("VOICE_SERVICE_URL", "http://127.0.0.1:8000")
+        headers = {"Cache-Control": "no-store"}
+        try:
+            async with app.state.voice_http.get(f"{base.rstrip('/')}/api/v1/overview", allow_redirects=False) as response:
+                if response.status == 200:
+                    return JSONResponse(await response.json(), headers=headers)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            pass
+        return JSONResponse({"detail": "Голосовой сервис недоступен."}, status_code=503, headers=headers)
 
     @app.get("/api/state")
     async def state():

@@ -20,6 +20,7 @@ services:
       MATTER_MODE: real
       MATTER_SERVER_URL: ws://127.0.0.1:5580/ws
       DATA_DIR: /data
+      VOICE_SERVICE_URL: http://127.0.0.1:${VOICE_PORT:-8000}
       MCP_ALLOWED_HOSTS: "host.docker.internal:8080,${MCP_ALLOWED_HOSTS:-}"
     volumes:
       - app-data:/data

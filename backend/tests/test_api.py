@@ -173,3 +173,29 @@ def test_normalize_multi_endpoint_and_large_node_id():
     assert [(ep.id, ep.kind, ep.on_off, ep.power) for ep in device.endpoints] == [
         (3, "light", True, True), (7, "outlet", True, False), (8, "sensor", False, None)
     ]
+
+
+@pytest.mark.asyncio
+async def test_voice_overview_proxy_recovers(client, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    panel, _ = client
+    available = False
+    snapshot = {"status": {"ready": False}, "entries": []}
+
+    async def overview(request):
+        if not available:
+            raise web.HTTPServiceUnavailable()
+        return web.json_response(snapshot)
+
+    voice = web.Application()
+    voice.router.add_get("/api/v1/overview", overview)
+    async with TestServer(voice) as server:
+        monkeypatch.setenv("VOICE_SERVICE_URL", str(server.make_url("/")))
+        assert (await panel.get("/api/voice/overview")).status_code == 503
+        assert (await panel.get("/api/health")).status_code == 200
+        available = True
+        reply = await panel.get("/api/voice/overview")
+        assert reply.status_code == 200 and reply.json() == snapshot
+        assert reply.headers["Cache-Control"] == "no-store"

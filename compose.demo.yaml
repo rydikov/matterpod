@@ -25,6 +25,7 @@ services:
     environment:
       MATTER_MODE: demo
       DATA_DIR: /data
+      VOICE_SERVICE_URL: http://voice:8000
       MCP_ALLOWED_HOSTS: "app:8080,${MCP_ALLOWED_HOSTS:-}"
     volumes:
       - demo-data:/data

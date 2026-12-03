@@ -190,3 +190,8 @@ async def test_microphone_wake_is_not_shared_with_http(config, components, catal
         control.call.assert_awaited_once()
         executions = [e for e in (events.get_nowait() for _ in range(events.qsize())) if e["event"] == "execution"]
         assert len(executions) == 1 and executions[0]["status"] == "confirmed"
+        overview = (await client.get("/api/v1/overview")).json()
+        rows = overview["entries"]
+        assert [(r["source"], r["outcome"]) for r in rows] == [("http_wav", "skipped"), ("microphone", "confirmed")]
+        assert rows[1]["mode"] == "demo" and rows[1]["intent"]["command"]["device"] == devices[0]["id"]
+        assert rows[0]["id"] != rows[1]["id"]

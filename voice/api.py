@@ -130,6 +130,15 @@ def create_app(config: Config | None = None, *, component_loader=load_components
     async def status():
         return app.state.service.status()
 
+    @app.get("/api/v1/overview")
+    async def overview():
+        svc = app.state.service
+        return JSONResponse({
+            "status": svc.status(),
+            "wake_word": {"enabled": cfg.wake_word.enabled, "model": cfg.wake_word.model},
+            "last_activation": svc.journal.last_activation, "entries": list(svc.journal.entries),
+        }, headers={"Cache-Control": "no-store"})
+
     @app.get("/metrics")
     async def metrics():
         return Response(generate_latest(app.state.service.metrics.registry), headers={"Content-Type": CONTENT_TYPE_LATEST})
@@ -165,7 +174,11 @@ def create_app(config: Config | None = None, *, component_loader=load_components
 
     @app.post("/api/v1/pipeline", openapi_extra=UPLOAD_SCHEMA)
     async def pipeline(request: Request, mode: Literal["batch", "realtime"] = "batch", execute: bool = False):
-        return await process(request, "pipeline", mode, execute)
+        try:
+            return await process(request, "pipeline", mode, execute)
+        except VoiceError as exc:
+            app.state.service.journal.record("http_wav", code=exc.code, outcome="failed")
+            raise
 
     @app.get("/api/v1/events")
     async def events(request: Request):
