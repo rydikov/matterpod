@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "simple-russian": {
+      "commit": "aefcd51664f549801758bd5530d9e0f6bba415fc",
+      "computedHash": "bd0f12d52dd444b1f6d792ee800207160707dcd271069cb4e15c196e7b8f6800",
+      "skillPath": "skills/simple-russian/SKILL.md",
+      "source": "GregoryPletnev/SimpleEn-RU",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
