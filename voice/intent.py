@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 from hassil import Intents, recognize_all
 from hassil.intents import TextSlotList
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 INTENTS_DIR = Path(__file__).with_name("intents")
 POWER_INTENTS = {f"{domain}.turn_{action}" for domain in ("light", "outlet", "switch") for action in ("on", "off")}
@@ -26,7 +26,19 @@ class Command(BaseModel):
     endpoint_name: str | None = None
 
 
+class ProposedAction(BaseModel):
+    command: Command | None = None
+    candidates: list[Command] = Field(default_factory=list)
+    code: str | None = None
+    outcome: str | None = None
+
+
 class IntentResult(BaseModel):
+    _snapshot: object = PrivateAttr(default=None)
+    handler: Literal["hassil", "gigaedge"] = "hassil"
+    parse_duration_ms: float = 0
+    actions: list[ProposedAction] = Field(default_factory=list)
+    code: str | None = None
     status: Literal["matched", "unknown", "ambiguous", "unsupported"]
     command: Command | None = None
     candidates: list[Command] = Field(default_factory=list)

@@ -1,0 +1,182 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from voice.api import create_app
+from voice.gigaedge import GigaEdge
+from voice.router import IntentRouter
+from .conftest import signal, wav_bytes
+from .test_matter import catalog, device, transcript
+
+
+def call(index, on):
+    return {"name": "set_device_parameter", "arguments": {
+        "device_id": f"light_{index}", "parameter_name": "on_off", "value": on}}
+
+
+@pytest.fixture
+async def setup(catalog):
+    control, devices = catalog
+    devices.append(device("99", "Гостиная", "Торшер"))
+    await control.refresh()
+    model = SimpleNamespace(ready=True, error=None, generate=AsyncMock(return_value=[call(0, False), call(1, True)]))
+    router = IntentRouter(control, control, model)
+    async def power(tool, args):
+        assert tool == "set_device_power"
+        return SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": {
+            "device_id": args["device_id"], "endpoint_id": args["endpoint_id"], "confirmed_power": args["on"]}})
+    control.call = AsyncMock(side_effect=power)
+    return router, control, devices, model
+
+
+async def test_hassil_first(setup):
+    router, _, _, model = setup
+    for phrase, status in [("включи свет на кухне", "matched"), ("включи свет", "ambiguous"),
+                           ("выставь яркость на кухне на 50 процентов", "unsupported")]:
+        intent = await router.parse(phrase)
+        assert intent.handler == "hassil" and intent.status == status
+    model.generate.assert_not_awaited()
+
+
+async def test_compound_actions_and_partial_ambiguity(setup):
+    router, control, devices, model = setup
+    result = transcript("Погаси люстру на кухне и включи торшер в гостиной")
+    for ambiguous in (False, True):
+        if ambiguous:
+            devices.append(device("999", "Гостиная", "Торшер"))
+            await control.refresh()
+        result.intent_result = await router.parse(result.text)
+        assert result.intent_result.handler == "gigaedge"
+        outcome = await control.execute(result)
+        assert control.call.await_count == (1 if ambiguous else 2)
+        assert outcome.status == ("partial_failure" if ambiguous else "confirmed")
+        if ambiguous:
+            assert len(result.intent_result.actions[1].candidates) == 2
+            assert result.intent_result.actions[1].outcome == "skipped"
+        control.call.reset_mock()
+
+
+async def test_free_phrase_unknown_endpoint_and_catalog_change(setup):
+    router, control, devices, model = setup
+    result = transcript("Пусть на кухне станет темно")
+    model.generate.return_value = [call(0, False)]
+    result.intent_result = await router.parse(result.text)
+    assert result.intent_result.command.intent == "light.turn_off"
+    devices[0]["name"] = "Другая лампа"
+    await control.refresh()
+    assert (await control.execute(result)).code == "catalog_changed"
+    model.generate.return_value = [call(931, True)]
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).code == "unknown_endpoint"
+    control.call.assert_not_awaited()
+
+
+async def test_context_window_isolation(setup):
+    router, _, _, model = setup
+    key = ("http_wav", True, "one")
+    for i in range(7):
+        intent = await router.parse("включи свет на кухне", key)
+        router.remember(key, f"фраза {i}", intent)
+    await router.parse("сделай там потемнее", key)
+    assert [h["text"] for h in model.generate.await_args.args[2]] == [f"фраза {i}" for i in range(2, 7)]
+    for other in (None, ("http_wav", False, "one"), ("http_wav", True, "two"), ("microphone", True, None)):
+        await router.parse("сделай там потемнее", other)
+        assert not model.generate.await_args.args[2]
+
+
+async def test_native_timeout_preserves_hassil(tmp_path, monkeypatch, setup):
+    worker = tmp_path / "matterpod-gigaedge"
+    counter = tmp_path / "starts"
+    worker.write_text(f"#!/bin/sh\necho start >> '{counter}'\necho '{{\"ready\":true}}'\nexec sleep 20\n")
+    worker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    edge = GigaEdge(tmp_path, timeout=0.05)
+    monkeypatch.setattr(edge, "_graph", lambda: tmp_path)
+    await edge.start()
+    assert edge.ready
+    router, control, _, _ = setup
+    router.model = edge
+    try:
+        unknown = asyncio.create_task(router.parse("пусть будет темно"))
+        assert (await router.parse("включи свет на кухне")).handler == "hassil"
+        assert (await unknown).code == "gigaedge_timeout"
+        assert not edge.ready and counter.read_text().splitlines() == ["start"]
+        assert (await router.parse("включи свет на кухне")).status == "matched"
+        control.call.assert_not_awaited()
+    finally:
+        await edge.close()
+
+
+async def test_llm_http_diagnostics_do_not_execute(config, components, setup, monkeypatch):
+    router, control, _, model = setup
+    config.matter.enabled = config.wake_word.enabled = True
+    phrase = "Погаси люстру на кухне и включи торшер в гостиной"
+    components.recognizer.recognize = lambda *_: transcript(phrase)
+    monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        app.state.service.router.model = model
+        wake = wav_bytes(signal((80, 25000), (320, 4000), (200, 0)))
+        upload = {"file": ("command.wav", wake)}
+        intent = (await client.post("/api/v1/intent", json={"text": phrase})).json()
+        assert len(intent["actions"]) == 2
+        direct = (await client.post("/api/v1/transcribe", files=upload)).json()
+        assert direct["intent_result"]["handler"] == "gigaedge" and direct["execution"] is None
+        result = (await client.post("/api/v1/pipeline", files=upload)).json()["results"][0]
+        assert result["execution"] is None and len(result["intent_result"]["actions"]) == 2
+        assert (await client.post("/api/v1/pipeline?execute=true", files={
+            "file": ("no-wake.wav", wav_bytes(signal((320, 4000), (200, 0))))})).json()["results"] == []
+        control.call.assert_not_awaited()
+
+
+async def test_error_loading_weights_keeps_routing(tmp_path, setup):
+    router, control, _, _ = setup
+    edge = GigaEdge(tmp_path)
+    await edge.start()
+    try:
+        router.model = edge
+        assert not edge.ready and edge.error == "models_missing"
+        assert (await router.parse("включи свет на кухне")).handler == "hassil"
+        result = await router.parse("пусть на кухне будет темно")
+        assert (result.status, result.code) == ("unknown", "models_missing")
+        control.call.assert_not_awaited()
+    finally:
+        await edge.close()
+
+
+async def test_successive_generations_share_worker(tmp_path, monkeypatch):
+    worker = tmp_path / "matterpod-gigaedge"
+    worker.write_text("#!/bin/sh\necho '{\"ready\":true}'\nwhile read -r line; do echo '{\"calls\":[]}'; done\n")
+    worker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    edge = GigaEdge(tmp_path)
+    monkeypatch.setattr(edge, "_graph", lambda: tmp_path)
+    await edge.start()
+    try:
+        pid = edge.process.pid
+        for text in ["темновато на кухне", "погаси там свет"]:
+            assert await edge.generate("scene", text, []) == []
+            assert edge.process.pid == pid
+    finally:
+        await edge.close()
+
+
+async def test_clarification_does_not_repeat_confirmed_action(setup):
+    router, control, devices, model = setup
+    devices.append(device("999", "Гостиная", "Торшер"))
+    await control.refresh()
+    key = ("microphone", True, None)
+    first = transcript("Погаси люстру на кухне и включи торшер в гостиной")
+    first.intent_result = await router.parse(first.text, key)
+    first.execution = await control.execute(first)
+    router.remember(key, first.text, first.intent_result, first.execution)
+    control.call.reset_mock()
+    model.generate.return_value = [call(2, True)]
+    second = transcript("Второй, пожалуйста")
+    second.intent_result = await router.parse(second.text, key)
+    assert (await control.execute(second)).status == "confirmed"
+    control.call.assert_awaited_once_with("set_device_power", {"device_id": "999", "endpoint_id": 7, "on": True})

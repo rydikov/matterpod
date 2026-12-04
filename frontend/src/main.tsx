@@ -817,7 +817,7 @@ function App() {
             >
               <span className="status-dot" />
               {connected
-                ? "Система на связи"
+                ? "Онлайн"
                 : !online
                   ? "Соединение…"
                   : "Контроллер недоступен"}

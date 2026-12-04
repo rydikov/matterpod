@@ -12,7 +12,7 @@ import yaml
 ort.disable_telemetry_events()
 
 from .contracts import Components, RecognitionResult, SAMPLE_RATE, VoiceError
-from .models import verify_models
+from .models import assets_for, verify_models
 
 
 def session(path: Path, threads=1):
@@ -156,7 +156,7 @@ class GigaAMRecognizer:
 
 
 def load_components(config):
-    verify_models(config.models_dir)
+    verify_models(config.models_dir, assets_for(gigaedge=False))
     vad = session(config.models_dir / "silero/silero_vad.onnx")
     recognizer = GigaAMRecognizer(config)
     return Components(

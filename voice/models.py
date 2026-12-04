@@ -21,6 +21,11 @@ def manifest():
     return json.loads(LOCK_PATH.read_text())
 
 
+def assets_for(*, gigaedge):
+    return [asset for asset in manifest()["files"]
+            if asset["path"].startswith("function_calling/") == gigaedge]
+
+
 def verify_models(directory: Path, assets=None):
     for asset in (manifest()["files"] if assets is None else assets):
         path = directory / asset["path"]

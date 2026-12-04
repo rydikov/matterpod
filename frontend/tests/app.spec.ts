@@ -152,7 +152,7 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   const entries: object[] = [];
   const sample = {
     status: { ready: true, models_ready: true, audio_source: "none", state: "IDLE", http_state: "IDLE",
-      http_busy: false, catalog: { fresh: true, devices: 4 }, error: null },
+      http_busy: false, catalog: { fresh: true, devices: 4 }, gigaedge: { ready: true, error: null }, error: null },
     wake_word: { enabled: true, model: "hey_jarvis" }, last_activation: null, entries,
   };
   let offline = false;
@@ -169,6 +169,17 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
       ({ intent: "light.turn_off", room, device: String(i), endpoint_id: 1, device_name: "Лампа", endpoint_name: null, parameters: {} })) } });
   await expect(page.getByText("Несколько подходящих каналов")).toBeVisible();
   await expect(page.getByText(/Спальня.*канал 1/)).toBeVisible();
+  entries.push({ id: "2", at: new Date().toISOString(), source: "http_wav", text: "Две лампы", code: null,
+    outcome: "partial_failure", mode: "demo", channels: [], intent: { command: null, candidates: [], handler: "gigaedge",
+      parse_duration_ms: 987.3, actions: [
+        { command: { intent: "light.turn_off", room: "Кухня", device_name: "Люстра", parameters: {} },
+          candidates: [], outcome: "confirmed", code: null },
+        { command: null, candidates: [], outcome: "skipped", code: "unknown_endpoint" },
+      ] } });
+  await expect(page.getByText("GigaEdge · готова")).toBeVisible();
+  await expect(page.getByText("gigaedge · 987 мс")).toBeVisible();
+  await expect(page.getByText(/Выключить · Люстра · Кухня.*Выполнено/)).toBeVisible();
+  await expect(page.getByText(/Пропущено.*Канал отсутствует в каталоге/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   offline = true;
   await expect(page.getByText(/Показаны последние/)).toBeVisible();

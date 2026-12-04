@@ -17,7 +17,7 @@ from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from .contracts import ExecutionResult
-from .intent import INTENTS_DIR, ROOM_INTENTS, IntentRecognizer, Target
+from .intent import INTENTS_DIR, ROOM_INTENTS, IntentRecognizer, ProposedAction, Target
 
 logger = logging.getLogger("voice.matter")
 
@@ -175,12 +175,53 @@ class MatterControl:
     async def execute(self, result):
         if not await self.refresh(if_stale=True):
             return ExecutionResult(status="skipped", code="catalog_unavailable")
-        # Resolve on the latest snapshot after any required refresh.
+        prior = result.intent_result
+        if prior and prior.handler == "gigaedge":
+            outcomes = []
+            for action in prior.actions:
+                if action.command is None:
+                    outcome = ExecutionResult(status="skipped", code=action.code)
+                elif not await self.refresh(if_stale=True):
+                    outcome = ExecutionResult(status="skipped", code="catalog_unavailable")
+                elif self.recognizer is not prior._snapshot:
+                    outcome = ExecutionResult(status="skipped", code="catalog_changed")
+                else:
+                    outcome = await self.send_command(action.command)
+                action.outcome = outcome.status
+                action.code = outcome.code
+                outcomes.append(outcome)
+            if not outcomes:
+                return ExecutionResult(status="skipped", code=prior.code or prior.status)
+            if len(outcomes) == 1:
+                return outcomes[0]
+            statuses = {entry.status for entry in outcomes}
+            if len(statuses) == 1:
+                status = outcomes[0].status
+            elif statuses & {"confirmed", "partial_failure"}:
+                status = "partial_failure"
+            elif "unconfirmed" in statuses:
+                status = "unconfirmed"
+            else:
+                status = "failed"
+            return ExecutionResult(status=status, mode=next((o.mode for o in outcomes if o.mode), None),
+                                   code=None if status == "confirmed" else status,
+                                   data={"actions": [o.model_dump() for o in outcomes]})
+        if prior and prior.status != "matched":
+            return ExecutionResult(status="skipped", code=prior.status)
+        # Recheck Hassil on the latest snapshot without silently changing its target.
         intent = await asyncio.to_thread(self.recognize, result.text)
+        if prior and intent.command != prior.command and intent.status == "matched":
+            return ExecutionResult(status="skipped", code="catalog_changed")
+        if prior:
+            intent.parse_duration_ms = prior.parse_duration_ms
         result.intent_result = intent
         if intent.status != "matched":
             return ExecutionResult(status="skipped", code=intent.status)
-        cmd = intent.command
+        outcome = await self.send_command(intent.command)
+        intent.actions = [ProposedAction(command=intent.command, outcome=outcome.status, code=outcome.code)]
+        return outcome
+
+    async def send_command(self, cmd):
         on = cmd.intent.endswith("_on")
         if cmd.intent in ROOM_INTENTS:
             tool, args = "set_room_power", {"kind": "light", "room": cmd.room, "on": on}

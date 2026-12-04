@@ -2,10 +2,10 @@ import asyncio
 import contextlib
 import json
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
@@ -84,9 +84,13 @@ async def until_disconnect(request, operation):
                 await task
 
 
+SessionId = Annotated[str | None, Query(min_length=1, max_length=64)]
+
+
 class IntentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     text: str = Field(min_length=1, max_length=512)
+    session_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def create_app(config: Config | None = None, *, component_loader=load_components):
@@ -124,7 +128,11 @@ def create_app(config: Config | None = None, *, component_loader=load_components
 
     @app.post("/api/v1/intent", response_model=IntentResult)
     async def intent(body: IntentRequest):
-        return await asyncio.to_thread(app.state.service.intent_recognizer.recognize, body.text)
+        router = app.state.service.router
+        key = ("http_wav", False, body.session_id) if body.session_id else None
+        result = await router.parse(body.text, key)
+        router.remember(key, body.text, result)
+        return result
 
     @app.get("/status")
     async def status():
@@ -143,7 +151,7 @@ def create_app(config: Config | None = None, *, component_loader=load_components
     async def metrics():
         return Response(generate_latest(app.state.service.metrics.registry), headers={"Content-Type": CONTENT_TYPE_LATEST})
 
-    async def process(request, kind, mode, execute=False):
+    async def process(request, kind, mode, execute=False, session_id=None):
         svc = app.state.service
         if execute and not cfg.wake_word.enabled:
             raise VoiceError("wake_word_required", "Execution requires wake word detection", 409)
@@ -157,25 +165,25 @@ def create_app(config: Config | None = None, *, component_loader=load_components
             del content
             try:
                 if kind == "transcribe":
-                    return await until_disconnect(request, svc.transcribe(source.samples))
-                result = await until_disconnect(request, svc.http_pipeline.run(source, wake_only=kind == "wake-word", execute=execute))
+                    return await until_disconnect(request, svc.transcribe(source.samples, ("http_wav", False, session_id) if session_id else None))
+                result = await until_disconnect(request, svc.http_pipeline.run(source, wake_only=kind == "wake-word", execute=execute, session_id=session_id))
                 key = "activations" if kind == "wake-word" else "results"
                 return {"success": True, key: result}
             finally:
                 await source.close()
 
     @app.post("/api/v1/transcribe", openapi_extra=UPLOAD_SCHEMA)
-    async def transcribe(request: Request):
-        return await process(request, "transcribe", "batch")
+    async def transcribe(request: Request, session_id: SessionId = None):
+        return await process(request, "transcribe", "batch", session_id=session_id)
 
     @app.post("/api/v1/wake-word", openapi_extra=UPLOAD_SCHEMA)
     async def wake_word(request: Request, mode: Literal["batch", "realtime"] = "batch"):
         return await process(request, "wake-word", mode)
 
     @app.post("/api/v1/pipeline", openapi_extra=UPLOAD_SCHEMA)
-    async def pipeline(request: Request, mode: Literal["batch", "realtime"] = "batch", execute: bool = False):
+    async def pipeline(request: Request, mode: Literal["batch", "realtime"] = "batch", execute: bool = False, session_id: SessionId = None):
         try:
-            return await process(request, "pipeline", mode, execute)
+            return await process(request, "pipeline", mode, execute, session_id)
         except VoiceError as exc:
             app.state.service.journal.record("http_wav", code=exc.code, outcome="failed")
             raise

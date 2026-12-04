@@ -1,0 +1,20 @@
+diff --git a/giga_edge/modules/llm/src/nodes/llm_generate/node.cpp b/giga_edge/modules/llm/src/nodes/llm_generate/node.cpp
+--- a/giga_edge/modules/llm/src/nodes/llm_generate/node.cpp
++++ b/giga_edge/modules/llm/src/nodes/llm_generate/node.cpp
+@@ -588,6 +588,16 @@ void LlmGenerate::GenerateStep() {
+   Push(MakeTextChunk(std::move(out.text), piece));
+   if (!PushToolCalls(out)) {
+     FinishGeneration(StreamFinishReason::ERROR, AssistantStatus::ERROR, kCallSourceMismatch);
++    return;
++  }
++  // The Q4 model can spell the turn delimiter with a different sequence
++  // of tokens than Encode(stop_sequence). End the turn at the same text
++  // boundary and let the SDK parser finish and validate the whole batch.
++  const auto& stop = params_.llm_interpreter_params.stop_sequence;
++  const size_t before = generated_text_.size() - piece.size();
++  if (!stop.empty() && generated_text_.find(stop, before > stop.size() ? before - stop.size() : 0) != std::string::npos) {
++    FinishGeneration(StreamFinishReason::STOP_SEQUENCE, AssistantStatus::OK);
++    return;
+   }
+ }
+ 

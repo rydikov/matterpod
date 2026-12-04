@@ -95,9 +95,13 @@ async def test_audio_endpoints_emit_same_intent(config, components):
         upload = {"file": ("command.wav", wav_bytes(signal((120, 0), (400, 4000), (300, 0))))}
         direct = (await client.post("/api/v1/transcribe", files=upload)).json()
         segmented = (await client.post("/api/v1/pipeline", files=upload)).json()["results"][0]
-        assert direct["intent_result"] == segmented["intent_result"] == expected
+        def semantic(result):
+            duration = result.pop("parse_duration_ms")
+            assert duration >= 0
+            return result
+        assert semantic(direct["intent_result"]) == semantic(segmented["intent_result"]) == semantic(expected)
         service = app.state.service
         queue = service.events.subscribe()
         await service.background_pipeline.run(WavAudioSource(signal((120, 0), (400, 4000), (300, 0))), collect_results=False)
         events = [queue.get_nowait() for _ in range(queue.qsize())]
-        assert [e["intent_result"] for e in events if e["event"] == "recognition"] == [expected]
+        assert [semantic(e["intent_result"]) for e in events if e["event"] == "recognition"] == [expected]

@@ -8,11 +8,16 @@ type Command = {
 type Entry = {
   id: string; at: string; source: string; text: string | null; code: string | null;
   outcome: string; mode: string | null;
-  intent: { command: Command | null; candidates: Command[] } | null;
+  intent: {
+    command: Command | null; candidates: Command[];
+    handler?: "hassil" | "gigaedge"; parse_duration_ms?: number;
+    actions?: { command: Command | null; candidates: Command[]; code: string | null; outcome: string | null }[];
+  } | null;
   channels: { device: string; endpoint_id: number; success: boolean; code: string | null }[];
 };
 type Overview = {
   status: {
+    gigaedge?: { ready: boolean; error: string | null };
     ready: boolean; models_ready: boolean; audio_source: string; state: string; http_state: string; http_busy: boolean; background_finished: boolean;
     error: string | null; catalog: { enabled?: boolean; fresh?: boolean; last_success?: string; devices?: number; error?: string };
   };
@@ -31,6 +36,11 @@ const outcomes: Record<string, string> = {
   unconfirmed: "Нет подтверждения", skipped: "Пропущено", diagnostic: "Диагностика",
 };
 const reasons: Record<string, string> = {
+  gigaedge_loading: "GigaEdge загружается", gigaedge_busy: "GigaEdge разбирает другую команду",
+  gigaedge_timeout: "Истекло время разбора GigaEdge", gigaedge_unavailable: "GigaEdge недоступна",
+  gigaedge_load_failed: "Не удалось загрузить GigaEdge", gigaedge_incomplete: "Модель не завершила разбор",
+  unknown_endpoint: "Канал отсутствует в каталоге", target_mismatch: "Цель не совпадает с фразой",
+  catalog_changed: "Каталог изменился после разбора",
   ambiguous: "Несколько подходящих каналов", unknown: "Команда не распознана", unsupported: "Действие не поддерживается",
   wake_not_detected: "Активация не обнаружена", speech_start_timeout: "Истекло время ожидания речи",
   no_speech: "Речь не обнаружена", max_duration: "Превышена длительность команды", catalog_unavailable: "Каталог недоступен",
@@ -73,9 +83,14 @@ function Attempt({ entry }: { entry: Entry }) {
       <strong className={'voice-outcome ' + entry.outcome}>{outcomes[entry.outcome]}</strong>
     </div>
     {entry.text && <p className="voice-phrase">«{entry.text}»</p>}
-    {cmd && <p>{describe(cmd)}</p>}
+    {entry.intent?.handler && <p>{entry.intent.handler} · {Math.round(entry.intent.parse_duration_ms ?? 0)} мс</p>}
+    {entry.intent?.actions?.length ? <ol>{entry.intent.actions.map((a, i) =>
+      <li key={i}>{a.command && describe(a.command)} {a.outcome ? outcomes[a.outcome] : a.command ? "Предложено" : ""}
+        {a.code && <> · {reason(a.code)}</>}
+        {a.candidates.length > 0 && <ul>{a.candidates.map(c => <li key={JSON.stringify(c)}>{describe(c)}</li>)}</ul>}
+      </li>)}</ol> : cmd && <p>{describe(cmd)}</p>}
     {entry.code && <p>{reason(entry.code)}</p>}
-    {!!entry.intent?.candidates.length && <ul>{entry.intent.candidates.map(c =>
+    {!entry.intent?.actions?.length && !!entry.intent?.candidates.length && <ul>{entry.intent.candidates.map(c =>
       <li key={JSON.stringify(c)}>{describe(c)}{c.endpoint_id != null && ` (узел ${c.device}, канал ${c.endpoint_id})`}</li>)}</ul>}
     {!!entry.channels.length && <details><summary>Результаты по каналам ({entry.channels.length})</summary>
       <ul>{entry.channels.map(c => <li key={c.device + "/" + c.endpoint_id}>Узел {c.device}, канал {c.endpoint_id} · {c.success ? "Выполнено" : c.code ? reason(c.code) : "Ошибка"}</li>)}</ul>
@@ -131,7 +146,8 @@ export default function VoiceView() {
       <section><h2><AudioLines size={17}/> Распознавание</h2>
         <strong>{status.ready ? activeStage ?? idle : "Сервис не готов"}</strong>
         <p>{sources[status.audio_source]}{status.audio_source === "none" && " · доступны тесты WAV"}</p>
-        <p>Модели {status.models_ready ? "готовы" : "не загружены"}</p>
+        <p>Аудиомодели {status.models_ready ? "готовы" : "не загружены"}</p>
+        {status.gigaedge && <p>GigaEdge · {status.gigaedge.ready ? "готова" : reason(status.gigaedge.error ?? "gigaedge_unavailable")}</p>}
         {status.error && <p>{reason(status.error)}</p>}
       </section>
       <section><h2><Radio size={17}/> Активация</h2>

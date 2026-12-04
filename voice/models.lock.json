@@ -64,6 +64,28 @@
       "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
       "license": "CC-BY-NC-SA-4.0",
       "bytes": 1326578
+    },
+    {
+      "path": "function_calling/meta.json",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-LLM/resolve/90f4c04fa7611ecec7f8c9294d2055cf5070befc/function_calling/meta.json",
+      "sha256": "6559673489cad43673648ff6ef22b850b7f8502df489eb26577cba1368b0ac20",
+      "bytes": 62,
+      "license": "MIT"
+    },
+    {
+      "path": "function_calling/model/config.yaml",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-LLM/resolve/90f4c04fa7611ecec7f8c9294d2055cf5070befc/function_calling/model/config.yaml",
+      "sha256": "b4d726bd2e94b7621883e650b3a5f95fb0ae3a34df985056414eb05e85d2097c",
+      "bytes": 13501,
+      "license": "MIT"
+    },
+    {
+      "path": "function_calling/model/function_calling.gguf",
+      "url": "https://huggingface.co/ai-sage/GigaEdge-LLM/resolve/90f4c04fa7611ecec7f8c9294d2055cf5070befc/function_calling/model/function_calling.gguf",
+      "sha256": "e2b6ee35d856ef5f2f53a1497895e09e95c6b0c3b7ae3e98b05b9c61eaf0bc28",
+      "bytes": 90568288,
+      "license": "MIT"
     }
-  ]
+  ],
+  "gigaedge_revision": "90f4c04fa7611ecec7f8c9294d2055cf5070befc"
 }

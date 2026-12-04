@@ -12,11 +12,12 @@ from .contracts import ExecutionResult, SAMPLE_RATE, State, VoiceError
 
 
 class VoicePipeline:
-    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None, executor=None, journal=None):
+    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None, executor=None, journal=None, router=None):
         self.config, self.wake, self.vad = config, wake, vad
         self.scheduler, self.metrics = scheduler, metrics
         self.journal = journal
         self.journal_source = "http_wav" if source_name == "http" else config.audio.source
+        self.router = router
         self.executor = executor
         self.source_name = source_name
         self.emit = emit or (lambda kind, data: None)
@@ -68,7 +69,7 @@ class VoicePipeline:
         self.vad_frames.reset()
         self.transition(State.WAITING_FOR_SPEECH)
 
-    async def recognize(self, reason, execute):
+    async def recognize(self, reason, execute, key=None):
         may_execute = execute and self.activated
         self.activated = False
         audio = np.concatenate(self.recording)
@@ -77,6 +78,8 @@ class VoicePipeline:
         audio = audio[:limit]
         self.transition(State.RECOGNIZING)
         result = await self.scheduler.submit(audio, self.source_name)
+        if self.router:
+            result.intent_result = await self.router.parse(result.text, key)
         result.end_reason = reason
         result.processing_duration_ms = (time.perf_counter() - self.command_started) * 1000
         self.metrics.recognized(self.source_name, result)
@@ -85,6 +88,8 @@ class VoicePipeline:
                 result.execution = ExecutionResult(status="skipped", code="max_duration")
             else:
                 result.execution = await self.executor(result)
+        if self.router:
+            self.router.remember(key, result.text, result.intent_result, result.execution)
         self.transition(State.COMPLETED)
         if self.journal:
             self.journal.record(self.journal_source, result=result)
@@ -130,13 +135,16 @@ class VoicePipeline:
                 return "silence"
         return None
 
-    async def run(self, source, *, collect_results=True, wake_only=False, execute=False):
+    async def run(self, source, *, collect_results=True, wake_only=False, execute=False, session_id=None):
         if execute and (not self.config.wake_word.enabled or wake_only):
             raise VoiceError("wake_word_required", "Execution requires wake word detection", 409)
         if execute and self.executor is None:
             raise VoiceError("matter_disabled", "Matter control is disabled", 409)
         if self.active:
             raise VoiceError("stream_busy", "This stream is already processing audio", 409)
+        key = None
+        if self.source_name == "background" or session_id:
+            key = (self.journal_source, bool(execute), session_id)
         self.active = True
         self._reset_buffers()
         results, activations = [], []
@@ -200,7 +208,7 @@ class VoicePipeline:
                     for frame in self.vad_frames.push(packet.samples):
                         reason = await self._vad_frame(frame, last_end - len(self.vad_frames.data) - len(frame))
                         if reason:
-                            recognition = asyncio.create_task(self.recognize(reason, execute))
+                            recognition = asyncio.create_task(self.recognize(reason, execute, key))
                             # Start the task before the source supplies another frame.
                             await asyncio.sleep(0)
                             if not source.realtime:
@@ -215,7 +223,7 @@ class VoicePipeline:
                 else:
                     reason = None
                 if self.state == State.RECORDING:
-                    recognition = asyncio.create_task(self.recognize(reason or "end_of_stream", execute))
+                    recognition = asyncio.create_task(self.recognize(reason or "end_of_stream", execute, key))
                     await finish()
             if self.journal and not wake_only:
                 if self.activated and self.state == State.WAITING_FOR_SPEECH:

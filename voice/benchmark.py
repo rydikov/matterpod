@@ -14,7 +14,7 @@ import numpy as np
 from .audio import decode_wav
 from .backends import GigaAMRecognizer
 from .config import load_config
-from .models import verify_models
+from .models import assets_for, verify_models
 
 
 def normalize(text):
@@ -96,7 +96,7 @@ def main():
     parser.add_argument("--include-transcripts", action="store_true")
     args = parser.parse_args()
     config = load_config(args.config)
-    verify_models(config.models_dir)
+    verify_models(config.models_dir, assets_for(gigaedge=False))
     report = evaluate(args.manifest, config, GigaAMRecognizer(config), args.include_transcripts)
     data = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output:

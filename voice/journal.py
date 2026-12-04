@@ -32,7 +32,7 @@ class VoiceJournal:
                 })
         elif result:
             outcome = "diagnostic"
-            code = intent.status if intent and intent.status != "matched" else None
+            code = (intent.code or intent.status) if intent and intent.status != "matched" else None
         self.entries.append({
             "id": uuid4().hex, "at": timestamp(), "source": source, "text": result.text if result else None,
             "intent": intent.model_dump() if intent else None, "outcome": outcome, "code": code,

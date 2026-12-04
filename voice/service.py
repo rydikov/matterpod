@@ -6,6 +6,8 @@ import time
 from .audio import MicrophoneAudioSource, WavAudioSource
 from .backends import load_components
 from .contracts import State, VoiceError
+from .gigaedge import GigaEdge
+from .router import IntentRouter
 from .intent import IntentRecognizer
 from .journal import VoiceJournal
 from .matter import MatterControl
@@ -19,6 +21,9 @@ class VoiceService:
         self.matter = MatterControl(config.matter) if config.matter.enabled else None
         self.intent_recognizer = self.matter or IntentRecognizer()
         self.config, self.component_loader = config, component_loader
+        self.edge = GigaEdge(config.models_dir)
+        self.router = IntentRouter(self.intent_recognizer, self.matter, self.edge)
+        self.edge_loading = None
         self.journal = VoiceJournal()
         self.metrics = Metrics()
         self.events = EventBus(self.metrics)
@@ -34,12 +39,13 @@ class VoiceService:
         self.sampler = None
 
     async def start(self):
+        self.edge_loading = asyncio.create_task(self.edge.start())
         self.sampler = asyncio.create_task(self._sample())
         try:
             if self.matter:
                 await self.matter.start()
             components = await asyncio.to_thread(self.component_loader, self.config)
-            self.scheduler = RecognitionScheduler(components.recognizer, self.metrics, self.config.asr.timeout_seconds, self.intent_recognizer)
+            self.scheduler = RecognitionScheduler(components.recognizer, self.metrics, self.config.asr.timeout_seconds)
             self.scheduler.start()
             # Two long-lived detector states, one per admitted stream. GigaAM
             # and the immutable Silero ONNX session are shared, never reloaded.
@@ -47,10 +53,10 @@ class VoiceService:
             wake_background = await asyncio.to_thread(components.wake_factory)
             executor = self.matter.execute if self.matter else None
             self.http_pipeline = VoicePipeline(self.config, wake_http, components.vad_factory(), self.scheduler,
-                                               self.metrics, executor=executor, journal=self.journal)
+                                               self.metrics, executor=executor, journal=self.journal, router=self.router)
             self.background_pipeline = VoicePipeline(
                 self.config, wake_background, components.vad_factory(), self.scheduler, self.metrics,
-                source_name="background", emit=self.events.publish, executor=executor, journal=self.journal,
+                source_name="background", emit=self.events.publish, executor=executor, journal=self.journal, router=self.router,
             )
             self.models_ready = True
             if self.config.audio.source != "none":
@@ -74,6 +80,7 @@ class VoiceService:
     def status(self):
         return {
             "ready": self.ready, "models_ready": self.models_ready,
+            "gigaedge": {"ready": self.edge.ready, "error": self.edge.error},
             "model": self.config.asr.model, "backend": self.config.asr.backend,
             "device": "cpu", "quantization": self.config.asr.quantization,
             "catalog": self.matter.status() if self.matter else {"enabled": False},
@@ -87,13 +94,15 @@ class VoiceService:
             "error": self.startup_error.code if self.startup_error else self.source_error,
         }
 
-    async def transcribe(self, samples):
+    async def transcribe(self, samples, key=None):
         pipe = self.http_pipeline
         pipe.active = True
         started = time.perf_counter()
         try:
             pipe.transition(State.RECOGNIZING)
             result = await self.scheduler.submit(samples)
+            result.intent_result = await self.router.parse(result.text, key)
+            self.router.remember(key, result.text, result.intent_result)
             result.processing_duration_ms = (time.perf_counter() - started) * 1000
             self.metrics.recognized("http", result)
             pipe.transition(State.COMPLETED)
@@ -134,6 +143,7 @@ class VoiceService:
 
     async def _sample(self):
         while True:
+            self.edge.check_worker()
             self.metrics.sample_process()
             await asyncio.sleep(1)
 
@@ -148,6 +158,9 @@ class VoiceService:
             self.sampler.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.sampler
+        if self.edge_loading:
+            await self.edge_loading
+        await self.edge.close()
         if self.matter:
             await self.matter.close()
         self.events.close()

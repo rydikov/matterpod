@@ -19,8 +19,7 @@ class Job:
 
 
 class RecognitionScheduler:
-    def __init__(self, recognizer, metrics, timeout: float, intent_recognizer=None):
-        self.intent_recognizer = intent_recognizer
+    def __init__(self, recognizer, metrics, timeout: float):
         self.recognizer, self.metrics, self.timeout = recognizer, metrics, timeout
         self.queue = asyncio.PriorityQueue(maxsize=2)
         self.sequence = itertools.count()
@@ -61,8 +60,6 @@ class RecognitionScheduler:
                 if job.cancelled.is_set():
                     raise VoiceError("recognition_cancelled", "Recognition cancelled", 499)
                 result = await asyncio.to_thread(self.recognizer.recognize, job.samples, job.cancelled.is_set)
-                if self.intent_recognizer is not None:
-                    result.intent_result = await asyncio.to_thread(self.intent_recognizer.recognize, result.text)
                 result.queue_duration_ms = queued_ms
                 job.result.set_result(result)
             except Exception as exc:
