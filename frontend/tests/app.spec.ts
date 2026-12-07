@@ -129,9 +129,11 @@ test("mobile: navigation, filters, offline state and pairing failure", async ({
     page.getByRole("heading", { name: "Орбитальный свет" }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Открыть меню" }).click();
-  await page.getByRole("link", { name: "Комнаты", exact: true }).click();
-  await page.getByRole("button", { name: /Кабинет Устройств/ }).click();
-  await expect(page).toHaveURL(/\/devices$/);
+  const nav = page.getByRole("navigation");
+  await expect(nav.getByRole("link", { name: "Комнаты", exact: true })).toHaveCount(0);
+  await nav.getByRole("link", { name: /^Устройства/ }).click();
+  await page.getByRole("button", { name: "Все устройства", exact: true }).click();
+  await page.getByRole("combobox", { name: "Фильтр по комнате" }).selectOption("Кабинет");
   await expect(
     page.getByRole("heading", { name: "Рабочая станция" }),
   ).toBeVisible();
@@ -260,7 +262,7 @@ test("tab URLs support deep links, reload and browser history", async ({ page })
   await page.goto("/");
   await expect(page).toHaveURL(/\/voice$/);
   await expect(nav.getByRole("link").first()).toHaveAttribute("aria-current", "page");
-  for (const [slug, title] of [["devices", "Устройства"], ["rooms", "Комнаты"], ["history", "Журнал подключений"]]) {
+  for (const [slug, title] of [["devices", "Устройства"], ["history", "Журнал подключений"]]) {
     await nav.locator(`a[href="/${slug}"]`).click();
     await expect(page).toHaveURL(new RegExp("/" + slug + "$"));
     await page.reload();
@@ -268,7 +270,10 @@ test("tab URLs support deep links, reload and browser history", async ({ page })
     await expect(nav.locator("[aria-current=page]")).toHaveAttribute("href", "/" + slug);
   }
   await page.goBack();
-  await expect(page.getByRole("heading", { level: 1, name: "Комнаты" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Устройства" })).toBeVisible();
   await page.goForward();
   await expect(page.getByRole("heading", { level: 1, name: "Журнал подключений" })).toBeVisible();
+  await page.goto("/rooms/?from=bookmark#filters");
+  await expect(page).toHaveURL(/\/devices\?from=bookmark#filters$/);
+  await expect(nav.locator("[aria-current=page]")).toHaveAttribute("href", "/devices");
 });

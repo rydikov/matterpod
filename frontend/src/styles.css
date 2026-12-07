@@ -715,67 +715,9 @@ h1 {
 .unavailable .device-title {
   opacity: 0.65;
 }
-.room-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 18px;
-}
-.rooms-section,
 .history-section {
   margin-top: 36px;
   min-height: 55vh;
-}
-.room-card {
-  padding: 22px;
-  border: 1px solid #c9a1e71a;
-  border-radius: 12px;
-  background: linear-gradient(140deg, #292033, #1a1621);
-  text-align: left;
-}
-.room-card:hover {
-  border-color: #bc98db55;
-}
-.room-art {
-  height: 135px;
-  position: relative;
-  display: grid;
-  place-items: center;
-  color: #bca2d0;
-}
-.room-art:before {
-  content: "";
-  width: 110px;
-  height: 80px;
-  border: 1px solid #bb9ed433;
-  position: absolute;
-  transform: rotate(-30deg) skew(20deg);
-  border-radius: 15px;
-}
-.room-art:after {
-  content: "";
-  position: absolute;
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  background: #be93f422;
-  filter: blur(26px);
-}
-.room-1 {
-  background: linear-gradient(140deg, #202b30, #151c21);
-}
-.room-2 {
-  background: linear-gradient(140deg, #2e202c, #1c151d);
-}
-.room-card h3 {
-  font-size: 17px;
-  margin: 18px 0 12px;
-}
-.room-card > div:last-child {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  color: #9788a2;
-  font-size: 12px;
 }
 .history-list {
   border: 1px solid var(--border);
@@ -1426,9 +1368,6 @@ h1 {
   .page-heading h1 {
     font-size: 27px;
   }
-  .room-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
 }
 @media (max-width: 900px) {
   .sidebar {
@@ -1536,15 +1475,6 @@ h1 {
   }
   .read-only {
     font-size: 9px;
-  }
-  .room-grid {
-    gap: 12px;
-  }
-  .room-card {
-    padding: 17px;
-  }
-  .room-card h3 {
-    font-size: 15px;
   }
   .demo-banner {
     font-size: 11px;
@@ -1784,15 +1714,6 @@ h1 {
     bottom: 16px;
     right: 16px;
     font-size: 11px;
-  }
-  .room-grid {
-    grid-template-columns: 1fr;
-  }
-  .room-art {
-    height: 120px;
-  }
-  .room-card h3 {
-    font-size: 18px;
   }
   .history-list {
     padding: 0 15px;

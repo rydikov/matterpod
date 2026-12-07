@@ -51,12 +51,13 @@ import {
 import VoiceView from "./VoiceView";
 import "./styles.css";
 
-const viewLabels = { voice: "Голос", devices: "Устройства", rooms: "Комнаты", history: "Подключения" };
+const viewLabels = { voice: "Голос", devices: "Устройства", history: "Подключения" };
 type View = keyof typeof viewLabels;
-const tabs = { voice: AudioLines, devices: Layers3, rooms: House, history: Activity };
+const tabs = { voice: AudioLines, devices: Layers3, history: Activity };
 
 function locationView(): View {
   const slug = window.location.pathname.replace(/^\/|\/$/g, "");
+  if (slug === "rooms") return "devices";
   return Object.hasOwn(viewLabels, slug) ? slug as View : "voice";
 }
 const kindLabels = {
@@ -671,18 +672,21 @@ function App() {
   const [toastError, setToastError] = useState(false);
 
   useEffect(() => {
-    if (window.location.pathname === "/") {
-      window.history.replaceState(window.history.state, "", "/voice" + window.location.search + window.location.hash);
-    }
-    const onPopState = () => {
-      setView(locationView());
+    const syncLocation = () => {
+      const next = locationView();
+      const { pathname, search, hash } = window.location;
+      if (pathname === "/" || pathname === "/rooms" || pathname === "/rooms/") {
+        window.history.replaceState(window.history.state, "", `/${next}${search}${hash}`);
+      }
+      setView(next);
       setMenu(false);
       setAdding(false);
       setEditId(null);
       setSystem(false);
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    syncLocation();
+    window.addEventListener("popstate", syncLocation);
+    return () => window.removeEventListener("popstate", syncLocation);
   }, []);
 
   useEffect(() => {
@@ -1018,53 +1022,6 @@ function App() {
                 )}
               </section>
             </>
-          )}
-          {view === "rooms" && (
-            <section className="rooms-section">
-              <p className="section-hint">Назначить комнату можно в настройках устройства.</p>
-              {rooms.length ? (
-                <div className="room-grid">
-                  {rooms.map((r, i) => (
-                    <button
-                      className={`room-card room-${i % 3}`}
-                      key={r}
-                      onClick={() => {
-                        setRoom(r);
-                        setFilter("all");
-                        setQuery("");
-                        navigate("devices");
-                      }}
-                    >
-                      <div className="room-art">
-                        <House size={60} strokeWidth={0.7} />
-                        <span />
-                      </div>
-                      <h3>{r}</h3>
-                      <div>
-                        <span>
-                          Устройств:{" "}
-                          {devices.filter((d) => d.room === r).length}
-                        </span>
-                        <ChevronRight size={18} />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty-state">
-                  <House size={32} />
-                  <h3>Комнат пока нет</h3>
-                  <p>Добавьте устройство и укажите его комнату.</p>
-                  <button
-                    className="button primary"
-                    onClick={beginAdd}
-                    disabled={!connected}
-                  >
-                    Добавить устройство
-                  </button>
-                </div>
-              )}
-            </section>
           )}
           {view === "history" && (
             <section className="history-section">

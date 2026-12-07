@@ -27,6 +27,7 @@ from .service import Service
 class PanelFiles(StaticFiles):
     def get_path(self, scope: Scope) -> str:
         path = super().get_path(scope)
+        # Keep serving the panel for old /rooms bookmarks so it can redirect them.
         if path in {"voice", "devices", "rooms", "history"}:
             return "index.html"
         return path
