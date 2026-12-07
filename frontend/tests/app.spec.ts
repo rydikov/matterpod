@@ -208,6 +208,12 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
     outcome: "diagnostic", mode: null, channels: [],
     intent: { command: lamp, candidates: [], handler: "gigaedge" } });
 
+  const journal = page.getByRole("list", { name: "История голосовых команд" });
+  const cards = journal.getByRole("article");
+  await expect(cards.first()).toHaveAccessibleName("«Хочу включить люстру»");
+  await expect(cards.last()).toHaveAccessibleName(`«${phrase}»`);
+  await expect(journal).toHaveJSProperty("scrollTop", 0);
+
   await expect(page.getByText("GigaEdge · готова")).toBeVisible();
   const batch = attempt("Две лампы");
   await expect(batch.getByText("GigaEdge", { exact: true })).toBeVisible();
@@ -238,7 +244,6 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   await expect(noSpeech.getByText("Пропущено", { exact: true })).toBeVisible();
   await expect(noSpeech.getByText("Разбор", { exact: true })).toHaveCount(0);
   await expect(attempt("Хочу включить люстру").getByText("Предложено")).toBeVisible();
-  const journal = page.getByRole("list", { name: "История голосовых команд" });
   expect(await journal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   offline = true;
@@ -247,7 +252,7 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   offline = false;
   await expect(page.getByText(/Показаны последние/)).toHaveCount(0);
   await page.reload();
-  await expect(page.getByText("«" + phrase + "»")).toBeVisible();
+  await expect(cards.first()).toHaveAccessibleName("«Хочу включить люстру»");
 });
 
 test("tab URLs support deep links, reload and browser history", async ({ page }) => {

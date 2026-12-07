@@ -247,10 +247,10 @@ export default function VoiceView() {
     return () => { stop(); document.removeEventListener("visibilitychange", visibility); };
   }, []);
 
-  const entries = data?.entries ?? [];
-  const latest = entries[entries.length - 1]?.id;
+  const entries = [...(data?.entries ?? [])].reverse();
+  const latest = entries[0]?.id;
   useLayoutEffect(() => {
-    if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+    if (follow.current && list.current) list.current.scrollTop = 0;
   }, [latest]);
 
   const status = data?.status;
@@ -283,7 +283,7 @@ export default function VoiceView() {
     <h2>Журнал команд</h2>
     {data && !entries.length && <p className="section-hint">Команд пока нет. Здесь появятся результаты с микрофона и тестовых WAV.</p>}
     {!!entries.length && <ol ref={list} className="voice-journal" aria-label="История голосовых команд" tabIndex={0}
-      onScroll={() => { const el = list.current!; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8; }}>
+      onScroll={(event) => { follow.current = event.currentTarget.scrollTop < 8; }}>
       {entries.map(entry => <Attempt key={entry.id} entry={entry}/>)}
     </ol>}
   </section>;
