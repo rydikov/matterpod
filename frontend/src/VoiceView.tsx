@@ -1,19 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AudioLines, Database, Radio } from "lucide-react";
+import { AudioLines, Database, MapPin, Radio } from "lucide-react";
 
 type Command = {
   intent: string; room: string; device: string | null; endpoint_id: number | null;
   device_name: string | null; endpoint_name: string | null; parameters: Record<string, string | number>;
+};
+type Action = { command: Command | null; candidates: Command[]; code: string | null; outcome: string | null };
+type Channel = {
+  device: string; endpoint_id: number; success: boolean; code: string | null;
+  device_name?: string | null; endpoint_name?: string | null;
 };
 type Entry = {
   id: string; at: string; source: string; text: string | null; code: string | null;
   outcome: string; mode: string | null;
   intent: {
     command: Command | null; candidates: Command[];
-    handler?: "hassil" | "gigaedge"; parse_duration_ms?: number;
-    actions?: { command: Command | null; candidates: Command[]; code: string | null; outcome: string | null }[];
+    handler?: "hassil" | "gigaedge"; parse_duration_ms?: number; code?: string | null;
+    actions?: Action[];
   } | null;
-  channels: { device: string; endpoint_id: number; success: boolean; code: string | null }[];
+  channels: Channel[];
 };
 type Overview = {
   status: {
@@ -34,7 +39,9 @@ const stages: Record<string, string> = {
 const outcomes: Record<string, string> = {
   confirmed: "Выполнено", partial_failure: "Выполнено частично", failed: "Ошибка",
   unconfirmed: "Нет подтверждения", skipped: "Пропущено", diagnostic: "Диагностика",
+  proposed: "Предложено", unknown: "Результат неизвестен",
 };
+const parsers = { hassil: "Hassil", gigaedge: "GigaEdge" };
 const reasons: Record<string, string> = {
   gigaedge_loading: "GigaEdge загружается", gigaedge_busy: "GigaEdge разбирает другую команду",
   gigaedge_timeout: "Истекло время разбора GigaEdge", gigaedge_unavailable: "GigaEdge недоступна",
@@ -56,6 +63,9 @@ const reasons: Record<string, string> = {
   models_missing: "Модели не подготовлены", model_load_failed: "Ошибка загрузки моделей",
   test_busy: "Другой WAV уже обрабатывается", device_unavailable: "Устройство недоступно",
   mcp_unconfirmed: "Нет ответа от контроллера", command_unconfirmed: "Контроллер не подтвердил действие",
+  invalid_confirmation: "Контроллер вернул неполное подтверждение",
+  room_not_found: "Комната не найдена", no_matching_endpoints: "В комнате нет подходящих каналов",
+  internal_error: "Внутренняя ошибка контроллера",
 };
 const actions: Record<string, string> = {
   "light.room_on": "Включить весь свет", "light.room_off": "Выключить весь свет",
@@ -67,34 +77,143 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-
 const time = (value: string) => dateFormat.format(new Date(value));
 const reason = (code: string) => reasons[code] ?? code;
 
-function describe(cmd: Command) {
+function actionLabel(cmd: Command) {
   const action = actions[cmd.intent] ?? (cmd.intent.endsWith(".turn_on") ? "Включить" : cmd.intent.endsWith(".turn_off") ? "Выключить" : cmd.intent);
   const params = cmd.parameters;
   const setting = params.brightness_pct != null ? params.brightness_pct + "%" : params.position_pct != null ? params.position_pct + "%" :
     params.color_temperature_k != null ? params.color_temperature_k + " K" : params.temperature_c != null ? params.temperature_c + " °C" : params.mode;
-  return [action, cmd.device_name ?? cmd.device, cmd.endpoint_name, cmd.room, setting].filter(Boolean).join(" · ");
+  return [action, setting].filter(Boolean).join(" ");
+}
+
+function deviceLabel(target: { device: string | null; device_name?: string | null }) {
+  return target.device_name || (target.device != null ? `Узел ${target.device}` : null);
+}
+
+function endpointLabel(target: { endpoint_id: number | null; endpoint_name?: string | null }) {
+  return target.endpoint_name || (target.endpoint_id != null ? `Канал ${target.endpoint_id}` : null);
+}
+
+function Outcome({ status }: { status: string }) {
+  return <span className={`voice-outcome ${status}`}>{outcomes[status] ?? outcomes.unknown}</span>;
+}
+
+function Candidates({ commands }: { commands: Command[] }) {
+  if (!commands.length) return null;
+
+  return <details className="voice-details">
+    <summary>Подходящие устройства ({commands.length})</summary>
+    <ul className="voice-detail-list">
+      {commands.map(cmd => {
+        const device = deviceLabel(cmd);
+        const location = [endpointLabel(cmd), cmd.room].filter(Boolean).join(" · ");
+        return <li className="voice-detail-row" key={JSON.stringify(cmd)}>
+          <div>
+            <strong>{device ?? actionLabel(cmd)}</strong>
+            {location && <p>{location}</p>}
+          </div>
+          {device && <span>{actionLabel(cmd)}</span>}
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
+function ChannelResults({ channels }: { channels: Channel[] }) {
+  const succeeded = channels.filter(channel => channel.success).length;
+
+  return <details className="voice-details">
+    <summary>
+      Результаты по каналам <span>Выполнено {succeeded} из {channels.length}</span>
+    </summary>
+    <ul className="voice-detail-list">
+      {channels.map(channel => {
+        const uncertain = channel.code === "command_timeout" || channel.code === "command_unconfirmed";
+        const status = channel.success ? "confirmed" : uncertain ? "unconfirmed" : "failed";
+        return <li className="voice-detail-row" key={`${channel.device}/${channel.endpoint_id}`}>
+          <div>
+            <strong>{deviceLabel(channel)}</strong>
+            <p>{endpointLabel(channel)}</p>
+            {channel.code && <p>{reason(channel.code)}</p>}
+          </div>
+          <Outcome status={status} />
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
+function ActionRow({ step, status, groupDevices }: { step: Action; status: string; groupDevices: string | null }) {
+  const cmd = step.command;
+  const roomAction = cmd?.intent === "light.room_on" || cmd?.intent === "light.room_off";
+  const device = cmd && (roomAction ? groupDevices : deviceLabel(cmd));
+  const endpoint = cmd && endpointLabel(cmd);
+  const cause = step.code && step.code !== status ? reason(step.code) : null;
+
+  return <li className="voice-action">
+    <div className="voice-action-summary">
+      {cmd ? <>
+        <strong className="voice-action-name">{actionLabel(cmd)}</strong>
+        {device && <div className="voice-target">
+          <strong>{device}</strong>
+          {endpoint && <p>{endpoint}</p>}
+        </div>}
+        {cmd.room && <span className="voice-room"><MapPin size={14} aria-hidden="true" />{cmd.room}</span>}
+      </> : cause && <strong className="voice-action-cause">{cause}</strong>}
+      <Outcome status={status} />
+    </div>
+    {cmd && cause && <p className="voice-action-note">{cause}</p>}
+    <Candidates commands={step.candidates} />
+  </li>;
 }
 
 function Attempt({ entry }: { entry: Entry }) {
-  const cmd = entry.intent?.command;
+  const intent = entry.intent;
+  const steps = intent?.actions?.length ? intent.actions : intent?.command
+    ? [{ command: intent.command, candidates: [], code: null, outcome: null }]
+    : [];
+  const code = entry.code ?? intent?.code;
+  const title = entry.text ? `«${entry.text}»` : code ? reason(code) : "Команда без расшифровки";
+  const showReason = entry.text && code && code !== entry.outcome && !steps.some(step => step.code === code);
+  const handler = intent?.handler ? parsers[intent.handler] : null;
+  const duration = intent?.parse_duration_ms;
+  const devices = [...new Map(entry.channels.map(channel => [channel.device, deviceLabel(channel)])).values()];
+  const moreDevices = devices.length > 3 ? ` и ещё ${devices.length - 3}` : "";
+  const groupDevices = devices.length ? devices.slice(0, 3).join(", ") + moreDevices : null;
+  const defaultActionStatus = entry.outcome === "diagnostic" ? "proposed"
+    : steps.length === 1 || entry.outcome === "skipped" ? entry.outcome : "unknown";
+  const titleId = `voice-attempt-${entry.id}`;
+
   return <li className="voice-attempt">
-    <div className="voice-meta"><time dateTime={entry.at}>{time(entry.at)}</time><span>{sources[entry.source]}</span>
-      {entry.mode === "demo" && <span>Демо</span>}
-      <strong className={'voice-outcome ' + entry.outcome}>{outcomes[entry.outcome]}</strong>
-    </div>
-    {entry.text && <p className="voice-phrase">«{entry.text}»</p>}
-    {entry.intent?.handler && <p>{entry.intent.handler} · {Math.round(entry.intent.parse_duration_ms ?? 0)} мс</p>}
-    {entry.intent?.actions?.length ? <ol>{entry.intent.actions.map((a, i) =>
-      <li key={i}>{a.command && describe(a.command)} {a.outcome ? outcomes[a.outcome] : a.command ? "Предложено" : ""}
-        {a.code && <> · {reason(a.code)}</>}
-        {a.candidates.length > 0 && <ul>{a.candidates.map(c => <li key={JSON.stringify(c)}>{describe(c)}</li>)}</ul>}
-      </li>)}</ol> : cmd && <p>{describe(cmd)}</p>}
-    {entry.code && <p>{reason(entry.code)}</p>}
-    {!entry.intent?.actions?.length && !!entry.intent?.candidates.length && <ul>{entry.intent.candidates.map(c =>
-      <li key={JSON.stringify(c)}>{describe(c)}{c.endpoint_id != null && ` (узел ${c.device}, канал ${c.endpoint_id})`}</li>)}</ul>}
-    {!!entry.channels.length && <details><summary>Результаты по каналам ({entry.channels.length})</summary>
-      <ul>{entry.channels.map(c => <li key={c.device + "/" + c.endpoint_id}>Узел {c.device}, канал {c.endpoint_id} · {c.success ? "Выполнено" : c.code ? reason(c.code) : "Ошибка"}</li>)}</ul>
-    </details>}
+    <article aria-labelledby={titleId}>
+      <header className="voice-attempt-header">
+        <div className="voice-meta">
+          <time dateTime={entry.at}>{time(entry.at)}</time>
+          <span>{sources[entry.source] ?? entry.source}</span>
+          {entry.mode === "demo" && <span>Демо</span>}
+        </div>
+        <Outcome status={entry.outcome} />
+        <h3 className="voice-phrase" id={titleId}>{title}</h3>
+      </header>
+      {handler && <div className="voice-parse">
+        <h4 className="voice-phase">Разбор</h4>
+        <strong>{handler}</strong>
+        {duration != null && Number.isFinite(duration) && <span>{Math.round(duration)} мс</span>}
+      </div>}
+      {showReason && <p className="voice-attempt-reason">{reason(code)}</p>}
+      {(steps.length > 0 || entry.channels.length > 0) && <section className="voice-execution">
+        <h4 className="voice-phase">{entry.outcome === "diagnostic" ? "Действия" : "Выполнение"}</h4>
+        {steps.length > 0 && <ol className="voice-actions">
+          {steps.map((step, index) => <ActionRow
+            key={index}
+            step={step}
+            status={step.outcome ?? (step.command ? defaultActionStatus : "skipped")}
+            groupDevices={groupDevices}
+          />)}
+        </ol>}
+        {entry.channels.length > 0 && <ChannelResults channels={entry.channels} />}
+      </section>}
+      <Candidates commands={steps.length ? [] : intent?.candidates ?? []} />
+    </article>
   </li>;
 }
 

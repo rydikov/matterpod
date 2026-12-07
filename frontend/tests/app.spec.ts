@@ -168,23 +168,78 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   await expect(page.getByRole("heading", { name: "Голос", exact: true })).toBeVisible();
   await expect(page.getByText(/Команд пока нет/)).toBeVisible();
   await expect(page.getByText("Микрофон отключён · доступны тесты WAV")).toBeVisible();
+  const attempt = (text: string) => page.getByRole("article", { name: `«${text}»`, exact: true });
   const phrase = "Выключи " + "настольную ".repeat(18) + "лампу";
   entries.push({ id: "1", at: new Date().toISOString(), source: "http_wav", text: phrase, code: "ambiguous",
     outcome: "skipped", mode: null, channels: [], intent: { command: null, candidates: ["Кухня", "Спальня"].map((room, i) =>
       ({ intent: "light.turn_off", room, device: String(i), endpoint_id: 1, device_name: "Лампа", endpoint_name: null, parameters: {} })) } });
   await expect(page.getByText("Несколько подходящих каналов")).toBeVisible();
-  await expect(page.getByText(/Спальня.*канал 1/)).toBeVisible();
+  const candidates = attempt(phrase).getByText("Подходящие устройства (2)", { exact: true });
+  await expect(attempt(phrase).getByText("Канал 1 · Спальня")).toBeHidden();
+  await candidates.press("Enter");
+  await expect(attempt(phrase).getByText("Канал 1 · Спальня")).toBeVisible();
+  const lamp = { intent: "light.turn_on", room: "Кухня", device: "101", endpoint_id: 1,
+    device_name: "Люстра", endpoint_name: "Основной свет", parameters: {} };
   entries.push({ id: "2", at: new Date().toISOString(), source: "http_wav", text: "Две лампы", code: null,
     outcome: "partial_failure", mode: "demo", channels: [], intent: { command: null, candidates: [], handler: "gigaedge",
       parse_duration_ms: 987.3, actions: [
-        { command: { intent: "light.turn_off", room: "Кухня", device_name: "Люстра", parameters: {} },
+        { command: { ...lamp, intent: "light.turn_off" },
           candidates: [], outcome: "confirmed", code: null },
         { command: null, candidates: [], outcome: "skipped", code: "unknown_endpoint" },
       ] } });
+  entries.push({ id: "3", at: new Date().toISOString(), source: "microphone", text: "Включи люстру", code: null,
+    outcome: "confirmed", mode: "demo", channels: [], intent: { command: lamp, candidates: [], handler: "hassil",
+      parse_duration_ms: 10 } });
+  const roomCommand = { ...lamp, intent: "light.room_off", device: null, device_name: null, endpoint_id: null, endpoint_name: null };
+  const longName = "НастольныйСветильник".repeat(8);
+  entries.push({ id: "4", at: new Date().toISOString(), source: "microphone", text: "Выключи весь свет на кухне",
+    code: "partial_failure", outcome: "partial_failure", mode: "demo",
+    intent: { command: roomCommand, candidates: [], handler: "hassil", parse_duration_ms: 1 },
+    channels: [
+      { device: "101", endpoint_id: 1, device_name: "Люстра", endpoint_name: "Основной свет", success: true, code: null },
+      { device: "101", endpoint_id: 2, device_name: "Люстра", endpoint_name: "Подсветка", success: true, code: null },
+      { device: "102", endpoint_id: 1, device_name: "Торшер", endpoint_name: "Чтение", success: false, code: "device_unavailable" },
+      { device: "103", endpoint_id: 1, device_name: longName, success: true, code: null },
+      { device: "104", endpoint_id: 3, success: false, code: "command_timeout" },
+    ] });
+  entries.push({ id: "5", at: new Date().toISOString(), source: "http_wav", text: null, code: "no_speech",
+    outcome: "skipped", mode: null, channels: [], intent: null });
+  entries.push({ id: "6", at: new Date().toISOString(), source: "http_wav", text: "Хочу включить люстру", code: null,
+    outcome: "diagnostic", mode: null, channels: [],
+    intent: { command: lamp, candidates: [], handler: "gigaedge" } });
+
   await expect(page.getByText("GigaEdge · готова")).toBeVisible();
-  await expect(page.getByText("gigaedge · 987 мс")).toBeVisible();
-  await expect(page.getByText(/Выключить · Люстра · Кухня.*Выполнено/)).toBeVisible();
-  await expect(page.getByText(/Пропущено.*Канал отсутствует в каталоге/)).toBeVisible();
+  const batch = attempt("Две лампы");
+  await expect(batch.getByText("GigaEdge", { exact: true })).toBeVisible();
+  await expect(batch.getByText("987 мс")).toBeVisible();
+  const completed = batch.locator(".voice-action").first();
+  for (const text of ["Выключить", "Люстра", "Кухня", "Выполнено"]) {
+    await expect(completed.getByText(text, { exact: true })).toBeVisible();
+  }
+  await expect(batch.getByText("Канал отсутствует в каталоге")).toBeVisible();
+  await expect(batch.getByText("Пропущено", { exact: true })).toBeVisible();
+
+  const single = attempt("Включи люстру");
+  await expect(single.getByText("Hassil")).toBeVisible();
+  await expect(single.getByText("Основной свет", { exact: true })).toBeVisible();
+  await expect(single.getByText("Кухня", { exact: true })).toBeVisible();
+
+  const group = attempt("Выключи весь свет на кухне");
+  await expect(group.getByText(`Люстра, Торшер, ${longName} и ещё 1`)).toBeVisible();
+  await expect(group.getByText("Выполнено 3 из 5")).toBeVisible();
+  await expect(group.getByText("Узел 104")).toBeHidden();
+  await group.locator("summary").press("Enter");
+  await expect(group.getByText("Устройство недоступно")).toBeVisible();
+  await expect(group.getByText("Узел 104")).toBeVisible();
+  await expect(group.getByText("Канал 3", { exact: true })).toBeVisible();
+  await expect(group.getByText("Нет подтверждения")).toBeVisible();
+
+  const noSpeech = page.getByRole("article", { name: "Речь не обнаружена", exact: true });
+  await expect(noSpeech.getByText("Пропущено", { exact: true })).toBeVisible();
+  await expect(noSpeech.getByText("Разбор", { exact: true })).toHaveCount(0);
+  await expect(attempt("Хочу включить люстру").getByText("Предложено")).toBeVisible();
+  const journal = page.getByRole("list", { name: "История голосовых команд" });
+  expect(await journal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   offline = true;
   await expect(page.getByText(/Показаны последние/)).toBeVisible();

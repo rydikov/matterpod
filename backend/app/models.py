@@ -80,6 +80,8 @@ class ChannelPowerResult(BaseModel):
     success: bool
     confirmed_power: bool | None = None
     error: ControlErrorInfo | None = None
+    device_name: str | None = None
+    endpoint_name: str | None = None
 
 
 class RoomPowerResult(BaseModel):

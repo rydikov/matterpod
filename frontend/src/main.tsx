@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
-  CircuitBoard,
   Command,
   Ellipsis,
   House,
@@ -182,11 +181,7 @@ function DeviceCard({
       </div>
       <button className="device-title" onClick={onEdit}>
         <h3>{device.name}</h3>
-        <span>
-          {kindLabels[kind]}
-          <span className="separator">/</span>
-          {device.vendor}
-        </span>
+        <span>{kindLabels[kind]}</span>
       </button>
       <div className="card-controls">
         {device.endpoints
@@ -238,12 +233,7 @@ function DeviceCard({
           </div>
         )}
       </div>
-      <div className="card-footer">
-        <span>
-          <CircuitBoard size={13} /> MATTER
-        </span>
-        <span>NODE {device.id.padStart(3, "0")}</span>
-      </div>
+      <div className="card-footer">NODE {device.id.padStart(3, "0")}</div>
     </article>
   );
 }

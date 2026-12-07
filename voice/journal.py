@@ -29,6 +29,7 @@ class VoiceJournal:
                 channels.append({
                     "device": row["device_id"], "endpoint_id": row["endpoint_id"],
                     "success": row["success"], "code": row["error"].get("code") if isinstance(row.get("error"), dict) else None,
+                    **{key: row[key] for key in ("device_name", "endpoint_name") if isinstance(row.get(key), str)},
                 })
         elif result:
             outcome = "diagnostic"

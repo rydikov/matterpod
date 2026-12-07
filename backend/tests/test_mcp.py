@@ -183,6 +183,9 @@ async def test_room_partial_failure_preserves_outlets_and_publishes_sse(running)
             data = result.structured_content["data"]
             assert (data["matched"], data["succeeded"], data["failed"]) == (3, 2, 1)
             assert data["results"][-1]["error"]["code"] == "device_unavailable"
+            assert [(row["device_id"], row["device_name"], row["endpoint_name"]) for row in data["results"][1:]] == [
+                ("105", "Блок", "Свет"), ("106", "Нет связи", "Свет"),
+            ]
             async with asyncio.timeout(5):
                 while True:
                     snapshot = await next_state()

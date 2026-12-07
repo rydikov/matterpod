@@ -9,6 +9,7 @@ from .models import (
     ChannelPowerResult,
     ControlErrorInfo,
     Device,
+    Endpoint,
     Operation,
     PowerKind,
     RoomPowerResult,
@@ -115,30 +116,29 @@ class Service:
             raise AdapterError("Комната не найдена. Используйте название из list_rooms.", 404, "room_not_found")
         # Resolve targets once. New arrivals / room edits don't expand this call.
         targets = [
-            (device.id, ep.id)
+            (device, ep)
             for device in members for ep in device.endpoints
             if ep.on_off and (kind == "all" or ep.kind == kind)
         ]
         if not targets:
             raise AdapterError("В комнате нет подходящих управляемых каналов.", 400, "no_matching_endpoints")
 
-        async def apply(node_id: str, endpoint: int) -> ChannelPowerResult:
+        async def apply(device: Device, endpoint: Endpoint) -> ChannelPowerResult:
+            error = None
             try:
-                await self.set_device_power(node_id, endpoint, on)
-                return ChannelPowerResult(
-                    device_id=node_id, endpoint_id=endpoint, success=True, confirmed_power=on,
-                )
+                await self.set_device_power(device.id, endpoint.id, on)
             except AdapterError as exc:
-                return ChannelPowerResult(
-                    device_id=node_id, endpoint_id=endpoint, success=False,
-                    error=ControlErrorInfo(code=exc.code, message=exc.message),
-                )
+                error = ControlErrorInfo(code=exc.code, message=exc.message)
             except Exception:
                 logging.getLogger("matterpod").exception("Room power command failed")
-                return ChannelPowerResult(
-                    device_id=node_id, endpoint_id=endpoint, success=False,
-                    error=ControlErrorInfo(code="internal_error", message="Не удалось подтвердить результат команды."),
+                error = ControlErrorInfo(
+                    code="internal_error", message="Не удалось подтвердить результат команды.",
                 )
+            return ChannelPowerResult(
+                device_id=device.id, endpoint_id=endpoint.id,
+                device_name=device.name, endpoint_name=endpoint.name,
+                success=error is None, confirmed_power=on if error is None else None, error=error,
+            )
 
         results = await asyncio.gather(*(apply(*target) for target in targets))
         succeeded = sum(result.success for result in results)

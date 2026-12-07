@@ -149,11 +149,13 @@ def test_journal_keeps_partial_group_channel_results():
     result = RecognitionResult(text="погаси весь свет в гостиной", model="test",
                                audio_duration_ms=1000, inference_duration_ms=10, rtf=.01)
     result.execution = ExecutionResult(status="partial_failure", mode="demo", code="partial_failure", data={
-        "results": [{"device_id": "101", "endpoint_id": 3, "success": True},
+        "results": [{"device_id": "101", "endpoint_id": 3, "success": True,
+                     "device_name": "Орбитальный свет", "endpoint_name": "Основной свет"},
                     {"device_id": "102", "endpoint_id": 4, "success": False, "error": {"code": "device_unavailable"}}]})
     journal = VoiceJournal()
     journal.record("microphone", result=result)
     row = journal.entries[0]
     assert row["outcome"] == "partial_failure" and row["mode"] == "demo"
-    assert row["channels"] == [{"device": "101", "endpoint_id": 3, "success": True, "code": None},
+    assert row["channels"] == [{"device": "101", "endpoint_id": 3, "success": True, "code": None,
+                                "device_name": "Орбитальный свет", "endpoint_name": "Основной свет"},
                                {"device": "102", "endpoint_id": 4, "success": False, "code": "device_unavailable"}]
