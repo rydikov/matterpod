@@ -65,7 +65,7 @@ def test_real_openwakeword_custom_model_and_default_negative(assets):
     if not path.exists():
         pytest.skip("Run voice.fixtures for the official positive wake-word fixture")
     # Upstream publishes a Mycroft positive WAV. It also verifies custom model
-    # selection; default Jarvis is tested against silence and background noise.
+    # selection; the bundled Alisa model is checked against background noise.
     detector = OpenWakeWordDetector(cfg.models_dir, path)
     clip = np.concatenate((np.zeros(16000, dtype=np.int16), decode_wav(audio / "mycroft.wav"), np.zeros(16000, dtype=np.int16)))
     assert max(detector.predict(clip[i:i + 1280]) for i in range(0, len(clip) - 1280, 1280)) > .5

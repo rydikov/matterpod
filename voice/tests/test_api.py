@@ -125,6 +125,7 @@ async def test_overview_journals_attempts_once_and_excludes_direct_tests(config,
         response = await http.get("/api/v1/overview")
         assert response.headers["cache-control"] == "no-store"
         overview = response.json()
+        assert overview["wake_word"] == {"enabled": True, "model": "Алиса"}
         assert overview["last_activation"]["source"] == "http_wav"
         rows = overview["entries"]
         assert [r["code"] for r in rows] == ["wake_not_detected", "speech_start_timeout", None]

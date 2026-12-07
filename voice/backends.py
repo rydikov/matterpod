@@ -30,7 +30,7 @@ class OpenWakeWordDetector:
     def __init__(self, directory: Path, custom_path: Path | None = None):
         from openwakeword.model import Model
         root = directory / "openwakeword"
-        model_path = custom_path or root / "hey_jarvis_v0.1.onnx"
+        model_path = custom_path or Path(__file__).with_name("wakewords") / "alisa.onnx"
         if not model_path.is_file() or model_path.suffix.lower() != ".onnx":
             raise VoiceError("wake_model_invalid", "Wake word requires a local .onnx model", 503)
         self.model = Model(
@@ -159,8 +159,11 @@ def load_components(config):
     verify_models(config.models_dir, assets_for(gigaedge=False))
     vad = session(config.models_dir / "silero/silero_vad.onnx")
     recognizer = GigaAMRecognizer(config)
+    wake_model_path = config.wake_word.model_path
+    if wake_model_path is None and config.wake_word.model == "hey_jarvis":
+        wake_model_path = config.models_dir / "openwakeword" / "hey_jarvis_v0.1.onnx"
     return Components(
-        wake_factory=lambda: OpenWakeWordDetector(config.models_dir, config.wake_word.model_path),
+        wake_factory=lambda: OpenWakeWordDetector(config.models_dir, wake_model_path),
         vad_factory=lambda: SileroVad(vad),
         recognizer=recognizer,
     )

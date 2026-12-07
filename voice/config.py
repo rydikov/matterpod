@@ -7,6 +7,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+DEFAULT_WAKE_WORD = "Алиса"
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -29,7 +31,7 @@ class AudioConfig(Settings):
 class WakeConfig(Settings):
     enabled: bool = True
     backend: Literal["openwakeword"] = "openwakeword"
-    model: str = "hey_jarvis"
+    model: str = DEFAULT_WAKE_WORD
     model_path: Path | None = None
     threshold: float = Field(default=0.5, gt=0, le=1)
     cooldown_ms: int = Field(default=1500, ge=0, le=30000)
@@ -94,7 +96,7 @@ class Config(Settings):
     def sources(self):
         if self.audio.source == "wav" and self.audio.wav_path is None:
             raise ValueError("audio.wav_path is required for source=wav")
-        if self.wake_word.model != "hey_jarvis" and self.wake_word.model_path is None:
+        if self.wake_word.model not in {DEFAULT_WAKE_WORD, "hey_jarvis"} and self.wake_word.model_path is None:
             raise ValueError("Custom wake word requires model_path")
         return self
 

@@ -14,7 +14,7 @@ audio:
 wake_word:
   enabled: true
   backend: openwakeword
-  model: hey_jarvis
+  model: Алиса
   model_path: null
   threshold: 0.5
   cooldown_ms: 1500
