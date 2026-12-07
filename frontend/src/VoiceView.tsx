@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AudioLines, Database, MapPin, Radio } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AudioLines, ChevronDown, Database, MapPin, Radio, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
+import { Badge, type Tone } from "./ui";
 
 type Command = {
   intent: string; room: string; device: string | null; endpoint_id: number | null;
@@ -42,6 +43,11 @@ const outcomes: Record<string, string> = {
   proposed: "Предложено", unknown: "Результат неизвестен",
 };
 const parsers = { hassil: "Hassil", gigaedge: "GigaEdge" };
+const journalOutcomes = ["confirmed", "partial_failure", "failed", "unconfirmed", "skipped", "diagnostic"];
+const outcomeTones: Record<string, Tone> = {
+  confirmed: "success", partial_failure: "warning", failed: "danger",
+  unconfirmed: "warning", diagnostic: "accent", proposed: "accent",
+};
 const reasons: Record<string, string> = {
   gigaedge_loading: "GigaEdge загружается", gigaedge_busy: "GigaEdge разбирает другую команду",
   gigaedge_timeout: "Истекло время разбора GigaEdge", gigaedge_unavailable: "GigaEdge недоступна",
@@ -94,7 +100,17 @@ function endpointLabel(target: { endpoint_id: number | null; endpoint_name?: str
 }
 
 function Outcome({ status }: { status: string }) {
-  return <span className={`voice-outcome ${status}`}>{outcomes[status] ?? outcomes.unknown}</span>;
+  return <Badge tone={outcomeTones[status]}>{outcomes[status] ?? outcomes.unknown}</Badge>;
+}
+
+function searchText(entry: Entry) {
+  const commands = [entry.intent?.command, ...(entry.intent?.candidates ?? [])];
+  for (const step of entry.intent?.actions ?? []) commands.push(step.command, ...step.candidates);
+  return [
+    entry.text,
+    ...commands.flatMap(command => command ? [deviceLabel(command), endpointLabel(command), command.room] : []),
+    ...entry.channels.flatMap(channel => [deviceLabel(channel), endpointLabel(channel)]),
+  ].join(" ").toLocaleLowerCase("ru");
 }
 
 function Candidates({ commands }: { commands: Command[] }) {
@@ -166,7 +182,7 @@ function ActionRow({ step, status, groupDevices }: { step: Action; status: strin
   </li>;
 }
 
-function Attempt({ entry }: { entry: Entry }) {
+const Attempt = memo(function Attempt({ entry }: { entry: Entry }) {
   const intent = entry.intent;
   const steps = intent?.actions?.length ? intent.actions : intent?.command
     ? [{ command: intent.command, candidates: [], code: null, outcome: null }]
@@ -183,16 +199,16 @@ function Attempt({ entry }: { entry: Entry }) {
     : steps.length === 1 || entry.outcome === "skipped" ? entry.outcome : "unknown";
   const titleId = `voice-attempt-${entry.id}`;
 
-  return <li className="voice-attempt">
+  return <li className="voice-attempt" data-entry-id={entry.id}>
     <article aria-labelledby={titleId}>
       <header className="voice-attempt-header">
+        <h3 className="voice-phrase" id={titleId}>{title}</h3>
+        <Outcome status={entry.outcome} />
         <div className="voice-meta">
           <time dateTime={entry.at}>{time(entry.at)}</time>
           <span>{sources[entry.source] ?? entry.source}</span>
-          {entry.mode === "demo" && <span>Демо</span>}
+          {entry.mode === "demo" && <Badge tone="accent">Демо</Badge>}
         </div>
-        <Outcome status={entry.outcome} />
-        <h3 className="voice-phrase" id={titleId}>{title}</h3>
       </header>
       {handler && <div className="voice-parse">
         <h4 className="voice-phase">Разбор</h4>
@@ -215,13 +231,19 @@ function Attempt({ entry }: { entry: Entry }) {
       <Candidates commands={steps.length ? [] : intent?.candidates ?? []} />
     </article>
   </li>;
-}
+});
 
 export default function VoiceView() {
   const [data, setData] = useState<Overview | null>(null);
   const [offline, setOffline] = useState(false);
+  const [query, setQuery] = useState("");
+  const [parser, setParser] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const list = useRef<HTMLOListElement>(null);
   const follow = useRef(true);
+  const latestReceived = useRef<string | undefined>(undefined);
+  const anchor = useRef<{ id: string | undefined; offset: number } | null>(null);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -234,7 +256,25 @@ export default function VoiceView() {
         const res = await fetch("/api/voice/overview", { signal: AbortSignal.any([request.signal, AbortSignal.timeout(6000)]), cache: "no-store" });
         if (!res.ok) throw new Error("unavailable");
         const overview: Overview = await res.json();
-        if (!request.signal.aborted) { setData(overview); setOffline(false); }
+        if (request.signal.aborted) return;
+        const latest = overview.entries.at(-1)?.id;
+        const journal = list.current;
+        if (latest !== latestReceived.current && journal && !follow.current) {
+          const top = journal.getBoundingClientRect().top;
+          const visible = Array.from(journal.children).find(
+            child => child.getBoundingClientRect().bottom > top,
+          ) as HTMLElement | undefined;
+          anchor.current = visible
+            ? { id: visible.dataset.entryId, offset: visible.getBoundingClientRect().top - top }
+            : null;
+        }
+        latestReceived.current = latest;
+        setData(previous => {
+          // Entries are immutable once recorded. Keep their references across polls.
+          const known = new Map(previous?.entries.map(entry => [entry.id, entry]));
+          return { ...overview, entries: overview.entries.map(entry => known.get(entry.id) ?? entry) };
+        });
+        setOffline(false);
       } catch {
         if (!request.signal.aborted) setOffline(true);
       } finally {
@@ -247,44 +287,114 @@ export default function VoiceView() {
     return () => { stop(); document.removeEventListener("visibilitychange", visibility); };
   }, []);
 
-  const entries = [...(data?.entries ?? [])].reverse();
-  const latest = entries[0]?.id;
+  const allEntries = data?.entries;
+  const entries = useMemo(() => {
+    const words = query.toLocaleLowerCase("ru").trim().split(/\s+/).filter(Boolean);
+    return [...(allEntries ?? [])].reverse().filter(entry => {
+      if (parser && entry.intent?.handler !== parser) return false;
+      if (outcome && entry.outcome !== outcome) return false;
+      if (!words.length) return true;
+      const searchable = searchText(entry);
+      return words.every(word => searchable.includes(word));
+    });
+  }, [allEntries, query, parser, outcome]);
+
   useLayoutEffect(() => {
-    if (follow.current && list.current) list.current.scrollTop = 0;
-  }, [latest]);
+    const position = anchor.current;
+    anchor.current = null;
+    const journal = list.current;
+    if (!journal) return;
+    if (follow.current) {
+      journal.scrollTop = 0;
+    } else if (position) {
+      const card = Array.from(journal.children).find(child => (child as HTMLElement).dataset.entryId === position.id);
+      if (card) journal.scrollTop += card.getBoundingClientRect().top - journal.getBoundingClientRect().top - position.offset;
+    }
+  }, [entries]);
+
+  function resetScroll() {
+    follow.current = true;
+    anchor.current = null;
+  }
 
   const status = data?.status;
   const catalog = status?.catalog;
   const activation = data?.last_activation;
   const activeStage = status && (stages[status.state] ?? (status.http_busy ? stages[status.http_state] ?? "Обработка WAV" : null));
   const idle = status?.background_finished ? "Фоновый WAV обработан" : status?.audio_source === "none" ? "Ожидание WAV" : data?.wake_word.enabled ? "Ожидание слова активации" : "Ожидание речи";
+  const filtersActive = Number(Boolean(parser)) + Number(Boolean(outcome));
+  const isFiltering = Boolean(query.trim()) || filtersActive > 0;
   return <section className="voice-view" aria-label="Голосовой сервис">
     {offline && <p className="connection-warning" role="status">Голосовой сервис недоступен.{data && " Показаны последние полученные данные."}</p>}
-    {!offline && !data && <p role="status">Подключаемся к голосовому сервису…</p>}
     {data && status && catalog && <div className="voice-status-grid">
-      <section><h2><AudioLines size={17}/> Распознавание</h2>
+      <section><h2><AudioLines size={17} aria-hidden="true" /> Распознавание</h2>
         <strong>{status.ready ? activeStage ?? idle : "Сервис не готов"}</strong>
         <p>{sources[status.audio_source]}{status.audio_source === "none" && " · доступны тесты WAV"}</p>
         <p>Аудиомодели {status.models_ready ? "готовы" : "не загружены"}</p>
         {status.gigaedge && <p>GigaEdge · {status.gigaedge.ready ? "готова" : reason(status.gigaedge.error ?? "gigaedge_unavailable")}</p>}
         {status.error && <p>{reason(status.error)}</p>}
       </section>
-      <section><h2><Radio size={17}/> Активация</h2>
+      <section><h2><Radio size={17} aria-hidden="true" /> Активация</h2>
         <strong>{data.wake_word.enabled ? data.wake_word.model.replaceAll("_", " ") : "Детектор отключён"}</strong>
         <p>{activation ? `Последняя: ${time(activation.at)} · ${sources[activation.source]}` : "Активаций ещё не было"}</p>
       </section>
-      <section><h2><Database size={17}/> Каталог Matter</h2>
+      <section><h2><Database size={17} aria-hidden="true" /> Каталог Matter</h2>
         <strong>{catalog.enabled === false ? "Отключён" : catalog.fresh ? "Синхронизирован" : catalog.last_success ? "Данные устарели" : "Ожидание синхронизации"}</strong>
         {catalog.devices != null && <p>Устройств: {catalog.devices}</p>}
         {catalog.last_success && <p>Обновлён {time(catalog.last_success)}</p>}
         {catalog.error && <p>Ошибка: {reason(catalog.error)}</p>}
       </section>
     </div>}
-    <h2>Журнал команд</h2>
-    {data && !entries.length && <p className="section-hint">Команд пока нет. Здесь появятся результаты с микрофона и тестовых WAV.</p>}
-    {!!entries.length && <ol ref={list} className="voice-journal" aria-label="История голосовых команд" tabIndex={0}
-      onScroll={(event) => { follow.current = event.currentTarget.scrollTop < 8; }}>
-      {entries.map(entry => <Attempt key={entry.id} entry={entry}/>)}
-    </ol>}
+    <section className="journal-section" aria-labelledby="journal-title">
+      <header className="journal-header">
+        <h2 id="journal-title">Журнал команд</h2>
+        {allEntries && <span className="journal-count">
+          {isFiltering ? `Записей: ${entries.length} из ${allEntries.length}` : `Записей: ${allEntries.length}`}
+        </span>}
+      </header>
+      {data && <div className="journal-toolbar">
+        <label className="search journal-search">
+          <Search size={16} aria-hidden="true" />
+          <input type="search" aria-label="Поиск по журналу" placeholder="Фраза, устройство или комната"
+            value={query} onChange={event => { resetScroll(); setQuery(event.target.value); }} />
+        </label>
+        <button className="button secondary journal-filter-toggle" aria-expanded={filtersOpen} aria-controls="journal-filters"
+          onClick={() => setFiltersOpen(open => !open)}>
+          <SlidersHorizontal size={16} aria-hidden="true" />
+          Фильтры{filtersActive > 0 && ` (${filtersActive})`}
+        </button>
+        <div id="journal-filters" className="journal-filters" data-open={filtersOpen}>
+          <label className="select-wrap">
+            <select aria-label="Разборщик" value={parser} onChange={event => { resetScroll(); setParser(event.target.value); }}>
+              <option value="">Все разборщики</option>
+              {Object.entries(parsers).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+            <ChevronDown size={13} aria-hidden="true" />
+          </label>
+          <label className="select-wrap">
+            <select aria-label="Исход команды" value={outcome} onChange={event => { resetScroll(); setOutcome(event.target.value); }}>
+              <option value="">Все исходы</option>
+              {journalOutcomes.map(id => <option key={id} value={id}>{outcomes[id]}</option>)}
+            </select>
+            <ChevronDown size={13} aria-hidden="true" />
+          </label>
+          <button className="button secondary" disabled={!isFiltering} onClick={() => {
+            resetScroll();
+            setQuery("");
+            setParser("");
+            setOutcome("");
+          }}><RotateCcw size={15} aria-hidden="true" /> Сбросить</button>
+        </div>
+      </div>}
+      {!offline && !data && <div className="empty-state" role="status">Подключаемся к голосовому сервису…</div>}
+      {data && !entries.length && <div className="empty-state">
+        <AudioLines size={24} aria-hidden="true" />
+        <p>{allEntries?.length ? "По этим фильтрам ничего не найдено." : "Команд пока нет. Здесь появятся результаты с микрофона и тестовых WAV."}</p>
+      </div>}
+      {!!entries.length && <ol ref={list} className="voice-journal" aria-label="История голосовых команд" tabIndex={0}
+        onScroll={(event) => { follow.current = event.currentTarget.scrollTop < 8; }}>
+        {entries.map(entry => <Attempt key={entry.id} entry={entry} />)}
+      </ol>}
+    </section>
   </section>;
 }

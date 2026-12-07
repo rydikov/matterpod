@@ -3,10 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#100f16" />
-    <meta name="description" content="Управление устройствами Matter, комнатами и подключениями." />
+    <meta name="description" content="Локальное голосовое управление устройствами Matter." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>MatterPod — Управление устройствами</title>
+    <title>MatterPod</title>
+    <script>
+      (() => {
+        let preference;
+        try { preference = localStorage.getItem("matterpod-theme"); } catch {}
+        const theme = preference === "light" || preference === "dark" ? preference : "system";
+        document.documentElement.dataset.themePreference = theme;
+        document.documentElement.dataset.theme = theme === "system"
+          ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+          : theme;
+      })();
+    </script>
   </head>
   <body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>
 </html>

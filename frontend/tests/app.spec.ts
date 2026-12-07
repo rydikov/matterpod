@@ -160,7 +160,7 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   const sample = {
     status: { ready: true, models_ready: true, audio_source: "none", state: "IDLE", http_state: "IDLE",
       http_busy: false, catalog: { fresh: true, devices: 4 }, gigaedge: { ready: true, error: null }, error: null },
-    wake_word: { enabled: true, model: "hey_jarvis" }, last_activation: null, entries,
+    wake_word: { enabled: true, model: "Алиса" }, last_activation: null, entries,
   };
   let offline = false;
   await page.route("**/api/voice/overview", route => offline
@@ -246,6 +246,22 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   await expect(noSpeech.getByText("Пропущено", { exact: true })).toBeVisible();
   await expect(noSpeech.getByText("Разбор", { exact: true })).toHaveCount(0);
   await expect(attempt("Хочу включить люстру").getByText("Предложено")).toBeVisible();
+  const parser = page.getByRole("combobox", { name: "Разборщик", exact: true });
+  await expect(parser).toBeHidden();
+  await page.getByRole("button", { name: "Фильтры", exact: true }).click();
+  await parser.selectOption("gigaedge");
+  await expect(cards).toHaveCount(2);
+  await page.getByRole("combobox", { name: "Исход команды" }).selectOption("partial_failure");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toHaveAccessibleName("«Две лампы»");
+  const query = page.getByRole("searchbox", { name: "Поиск по журналу" });
+  await query.fill("Гостиная");
+  await expect(page.getByText("По этим фильтрам ничего не найдено.")).toBeVisible();
+  await page.getByRole("button", { name: "Сбросить", exact: true }).click();
+  await query.fill("кухня люстра");
+  await expect(cards).toHaveCount(4);
+  await page.getByRole("button", { name: "Сбросить", exact: true }).click();
+  await expect(cards).toHaveCount(6);
   expect(await journal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   offline = true;

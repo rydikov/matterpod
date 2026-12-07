@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -7,16 +7,17 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
-  ChevronRight,
   CircleHelp,
   Command,
   Ellipsis,
-  House,
   Layers3,
   Lightbulb,
   LoaderCircle,
   LockKeyhole,
+  MapPin,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Plus,
   Radio,
@@ -49,11 +50,18 @@ import {
   type State,
 } from "./api";
 import VoiceView from "./VoiceView";
+import { Badge, ThemeControl, type Tone } from "./ui";
 import "./styles.css";
 
 const viewLabels = { voice: "Голос", devices: "Устройства", history: "Подключения" };
 type View = keyof typeof viewLabels;
 const tabs = { voice: AudioLines, devices: Layers3, history: Activity };
+const operationStatuses = {
+  pending: { label: "Подключаем устройство", tone: "accent" },
+  succeeded: { label: "Подключено", tone: "success" },
+  failed: { label: "Ошибка подключения", tone: "danger" },
+  uncertain: { label: "Не подтверждено", tone: "warning" },
+} satisfies Record<Operation["state"], { label: string; tone: Tone }>;
 
 function locationView(): View {
   const slug = window.location.pathname.replace(/^\/|\/$/g, "");
@@ -101,26 +109,28 @@ function Modal({
   title,
   onClose,
   children,
-  wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
-  wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
-    ref.current?.showModal();
+    const dialog = ref.current;
+    dialog?.showModal();
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      dialog?.close();
       document.body.style.overflow = previous;
     };
   }, []);
   return (
     <dialog
       ref={ref}
-      className={`modal ${wide ? "wide" : ""}`}
+      className="modal"
+      aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -131,7 +141,7 @@ function Modal({
     >
       <div className="modal-inner">
         <header className="modal-header">
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button
             className="icon-button"
             onClick={onClose}
@@ -159,19 +169,19 @@ function DeviceCard({
   onPower: (d: Device, ep: Endpoint) => void;
   onEdit: () => void;
 }) {
-  const primary =
-    device.endpoints.find((ep) => ep.on_off) || device.endpoints[0];
+  const controls = device.endpoints.filter((ep) => ep.on_off);
+  const primary = controls[0] ?? device.endpoints[0];
   const kind = primary?.kind || "other";
-  const powered = device.available && device.endpoints.some((ep) => ep.power);
   return (
-    <article
-      className={`device-card ${powered ? "powered" : ""} ${!device.available ? "unavailable" : ""}`}
-    >
+    <article className="device-card">
       <div className="card-top">
-        <div className={`device-icon ${kind}`}>
-          <DeviceIcon kind={kind} />
+        <div className={`device-icon ${kind}`} aria-hidden="true">
+          <DeviceIcon kind={kind} size={21} />
         </div>
-        <span className="room-tag">{device.room}</span>
+        <div className="device-identity">
+          <h2><button className="device-title" onClick={onEdit}>{device.name}</button></h2>
+          <span>{kindLabels[kind]}</span>
+        </div>
         <button
           className="icon-button more"
           aria-label={`Настроить ${device.name}`}
@@ -180,29 +190,21 @@ function DeviceCard({
           <Ellipsis size={20} />
         </button>
       </div>
-      <button className="device-title" onClick={onEdit}>
-        <h3>{device.name}</h3>
-        <span>{kindLabels[kind]}</span>
-      </button>
+      <div className="device-meta">
+        <span className="device-room"><MapPin size={14} aria-hidden="true" />{device.room}</span>
+        <Badge tone={device.available ? "success" : "warning"} dot>
+          {device.available ? "В сети" : "Не в сети"}
+        </Badge>
+      </div>
       <div className="card-controls">
-        {device.endpoints
-          .filter((ep) => ep.on_off)
-          .map((ep) => (
+        {controls.map((ep) => {
+          const powerState = ep.power === null ? "Неизвестно" : ep.power ? "Включено" : "Выключено";
+          return (
             <div className="endpoint-control" key={ep.id}>
-              <span
-                className={`power-label ${ep.power && device.available ? "on" : ""}`}
-              >
-                <span className="status-dot" />
-                {device.endpoints.filter((e) => e.on_off).length > 1
-                  ? ep.name
-                  : !device.available
-                    ? "Не в сети"
-                    : ep.power === null
-                      ? "Неизвестно"
-                      : ep.power
-                        ? "Включено"
-                        : "Выключено"}
-              </span>
+              <div className="endpoint-label">
+                <span>{ep.name}</span>
+                {device.available && <span className="power-label">{powerState}</span>}
+              </div>
               <button
                 type="button"
                 role="switch"
@@ -223,18 +225,15 @@ function DeviceCard({
                 </span>
               </button>
             </div>
-          ))}
-        {!device.endpoints.some((ep) => ep.on_off) && (
+          );
+        })}
+        {!controls.length && (
           <div className="endpoint-control">
-            <span className="power-label">
-              <span className="status-dot" />
-              {device.available ? "В сети" : "Не в сети"}
-            </span>
             <span className="read-only">Только просмотр</span>
           </div>
         )}
       </div>
-      <div className="card-footer">NODE {device.id.padStart(3, "0")}</div>
+      <div className="card-footer">Узел <span>{device.id.padStart(3, "0")}</span></div>
     </article>
   );
 }
@@ -299,9 +298,9 @@ function DeviceEditor({
             {device.vendor} · Node {device.id}
           </p>
         </div>
-        <span className={`chip ${device.available ? "green" : ""}`}>
+        <Badge tone={device.available ? "success" : "warning"} dot>
           {device.available ? "В сети" : "Не в сети"}
-        </span>
+        </Badge>
       </div>
       <form onSubmit={save}>
         <label>
@@ -476,14 +475,14 @@ function CommissionModal({
       title={step === 3 ? "Настройка устройства" : "Добавить устройство"}
       onClose={onClose}
     >
-      <div className="stepper">
-        {["Matter-код", "Подключение", "Готово"].map((s, i) => (
-          <div className={step >= i + 1 ? "selected" : ""} key={s}>
-            <span>{step > i + 1 ? <Check size={13} /> : i + 1}</span>
-            {s}
-          </div>
+      <ol className="stepper" aria-label="Этапы подключения">
+        {["Matter-код", "Подключение", "Настройка"].map((label, index) => (
+          <li className={step > index + 1 ? "completed" : ""} aria-current={step === index + 1 ? "step" : undefined} key={label}>
+            <span aria-hidden="true">{step > index + 1 ? <Check size={13} /> : index + 1}</span>
+            {label}
+          </li>
         ))}
-      </div>
+      </ol>
       {step === 1 && (
         <form onSubmit={connect}>
           <div className="instruction">
@@ -498,11 +497,10 @@ function CommissionModal({
           </div>
           {state.status.mode === "demo" && (
             <p className="demo-hint">
-              Деморежим: используйте код{" "}
+              Код для деморежима{" "}
               <button type="button" onClick={() => setCode(demoMatterCode)}>
                 {demoMatterCode}
               </button>
-              . Реальное устройство не подключается.
             </p>
           )}
           <label>
@@ -514,12 +512,13 @@ function CommissionModal({
               onPaste={pasteCode}
               placeholder="0000-000-0000"
               maxLength={128}
+              aria-describedby="matter-code-format"
               autoComplete="off"
               spellCheck={false}
               required
             />
           </label>
-          <p className="field-hint">
+          <p className="field-hint" id="matter-code-format">
             11 или 21 цифра либо строка QR-кода, начинающаяся с MT:
           </p>
           {error && (
@@ -667,6 +666,12 @@ function App() {
   const [editId, setEditId] = useState<string | null>(null);
   const [system, setSystem] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem("matterpod-sidebar-collapsed") === "true"; }
+    catch { return false; }
+  });
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const navigation = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState("");
   const [toastError, setToastError] = useState(false);
@@ -688,6 +693,29 @@ function App() {
     window.addEventListener("popstate", syncLocation);
     return () => window.removeEventListener("popstate", syncLocation);
   }, []);
+
+  useEffect(() => {
+    if (!menu) return;
+    const desktop = matchMedia("(min-width: 761px)");
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const close = () => setMenu(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    const onResize = () => {
+      if (desktop.matches) close();
+    };
+    navigation.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+    window.addEventListener("keydown", onKey);
+    desktop.addEventListener("change", onResize);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKey);
+      desktop.removeEventListener("change", onResize);
+      if (!desktop.matches) menuButton.current?.focus();
+    };
+  }, [menu]);
 
   useEffect(() => {
     const source = new EventSource("/api/events");
@@ -712,6 +740,9 @@ function App() {
   ).length;
   const connected = online && !!state?.status.connected;
   const demo = state?.status.mode === "demo";
+  const connectionStatus = connected ? "На связи" : !state ? "Соединение…" : online
+    ? "Контроллер недоступен" : "Связь потеряна";
+  const connectionTone = connected ? "success" : state ? "warning" : "neutral";
   const pending = state?.operations.find((o) => o.state === "pending");
   const operation =
     state?.operations.find((o) => o.id === operationId) || pending;
@@ -744,6 +775,11 @@ function App() {
     setView(next);
     setMenu(false);
   }
+  function toggleSidebar() {
+    const next = !sidebarCollapsed;
+    setSidebarCollapsed(next);
+    try { localStorage.setItem("matterpod-sidebar-collapsed", String(next)); } catch {}
+  }
   async function power(device: Device, ep: Endpoint) {
     const key = `${device.id}/${ep.id}`;
     setBusy((v) => ({ ...v, [key]: true }));
@@ -759,36 +795,39 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-sidebar-collapsed={sidebarCollapsed}>
       {menu && (
         <button
           className="nav-backdrop"
           aria-label="Закрыть меню"
+          tabIndex={-1}
           onClick={() => setMenu(false)}
         />
       )}
       <aside className={`sidebar ${menu ? "open" : ""}`}>
-        <a className="brand" href="/" aria-label="MatterPod — главная">
-          <span className="brand-symbol">
-            <AudioLines size={24} />
-          </span>
-          <span>
-            matter<span className="brand-light">pod</span>
-          </span>
-        </a>
-        <nav aria-label="Основная навигация">
+        <div className="sidebar-header">
+          <a className="brand" href="/" aria-label="MatterPod — главная">
+            <span className="brand-symbol" aria-hidden="true"><AudioLines size={22} /></span>
+            <span className="brand-wordmark">matter<span>pod</span></span>
+          </a>
+          <button className="icon-button menu-close" aria-label="Закрыть навигацию" onClick={() => setMenu(false)}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+        <nav id="main-navigation" ref={navigation} className="main-nav" aria-label="Основная навигация">
           {(Object.keys(tabs) as View[]).map((tab) => {
             const Icon = tabs[tab];
             return (
               <a key={tab} href={`/${tab}`} aria-current={view === tab ? "page" : undefined}
+                aria-label={viewLabels[tab]} title={sidebarCollapsed ? viewLabels[tab] : undefined}
                 onClick={(event) => {
                   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
                   event.preventDefault();
                   navigate(tab);
                 }}>
-                <Icon size={19} />{viewLabels[tab]}
-                {tab === "devices" && <span className="nav-count">{devices.length}</span>}
-                {tab === "history" && pending && <span className="pending-dot" />}
+                <Icon size={18} aria-hidden="true" /><span className="nav-label">{viewLabels[tab]}</span>
+                {tab === "devices" && state && <span className="nav-count" aria-hidden="true">{devices.length}</span>}
+                {tab === "history" && pending && <span className="pending-dot" aria-hidden="true" />}
               </a>
             );
           })}
@@ -796,61 +835,52 @@ function App() {
         <div className="sidebar-bottom">
           <button
             className="system-nav"
+            aria-label="Система"
+            title={sidebarCollapsed ? "Система" : undefined}
             onClick={() => {
               setSystem(true);
               setMenu(false);
             }}
           >
-            <Settings2 size={18} />
-            Система
-            <ChevronRight size={15} />
+            <Settings2 size={18} aria-hidden="true" />
+            <span className="nav-label">Система</span>
+          </button>
+          <button className="sidebar-toggle" onClick={toggleSidebar} aria-controls="main-navigation"
+            aria-expanded={!sidebarCollapsed} aria-label={sidebarCollapsed ? "Развернуть панель" : "Свернуть панель"}
+            title={sidebarCollapsed ? "Развернуть панель" : "Свернуть панель"}>
+            {sidebarCollapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}
+            <span className="nav-label">Свернуть</span>
           </button>
         </div>
       </aside>
-      <div className="main-shell">
+      <div className="main-shell" inert={menu}>
         <header className="topbar">
-          <div className="breadcrumb">
-            <button
-              className="icon-button menu-button"
-              aria-label="Открыть меню"
-              onClick={() => setMenu(true)}
-            >
-              <Menu size={22} />
-            </button>
-            <House size={15} />
-            <span>Мой дом</span>
-            <ChevronRight size={13} />
-            <strong>{viewLabels[view]}</strong>
-          </div>
-          <div className="topbar-right">
-            <span
-              className={`connection-badge ${connected ? "connected" : ""}`}
-            >
-              <span className="status-dot" />
-              {connected
-                ? "Онлайн"
-                : !online
-                  ? "Соединение…"
-                  : "Контроллер недоступен"}
-            </span>
-            <button
-              className="profile-button"
-              aria-label="Информация о системе"
-              onClick={() => setSystem(true)}
-            >
-              <AudioLines size={19} />
-            </button>
+          <div className="topbar-inner">
+            <div className="page-title">
+              <button
+                className="icon-button menu-button"
+                aria-label="Открыть меню"
+                aria-controls="main-navigation"
+                aria-expanded={menu}
+                ref={menuButton}
+                onClick={() => setMenu(true)}
+              >
+                <Menu size={21} aria-hidden="true" />
+              </button>
+              <h1>{view === "history" ? "Журнал подключений" : viewLabels[view]}</h1>
+            </div>
+            <div className="topbar-status" role="status">
+              <Badge tone={connectionTone} dot>{connectionStatus}</Badge>
+            </div>
+            <ThemeControl />
+            {view === "devices" && (
+              <button className="button primary topbar-primary" onClick={beginAdd} disabled={!connected}>
+                <Plus size={17} aria-hidden="true" /> Добавить устройство
+              </button>
+            )}
           </div>
         </header>
         <main>
-          <header className="page-heading">
-            <h1>{view === "history" ? "Журнал подключений" : viewLabels[view]}</h1>
-            {view === "devices" && (
-              <button className="button primary" onClick={beginAdd} disabled={!connected}>
-                <Plus size={17} /> Добавить устройство
-              </button>
-            )}
-          </header>
           {demo && (
             <div className="demo-banner">
               <CircleHelp size={16} />
@@ -872,56 +902,29 @@ function App() {
           {view === "voice" && <VoiceView />}
           {view === "devices" && (
             <>
-              <section className="stats" aria-label="Состояние дома">
+              {state && <section className="stats" aria-label="Состояние устройств">
                 <div className="stat">
-                  <div className="stat-icon purple">
-                    <Layers3 size={20} />
-                  </div>
+                  <div className="stat-icon"><Layers3 size={18} aria-hidden="true" /></div>
                   <div>
                     <span>Всего устройств</span>
-                    <strong>
-                      {devices.length.toString().padStart(2, "0")}
-                    </strong>
+                    <strong>{devices.length}</strong>
                   </div>
                 </div>
                 <div className="stat">
-                  <div className="stat-icon green">
-                    <Wifi size={20} />
-                  </div>
+                  <div className="stat-icon"><Wifi size={18} aria-hidden="true" /></div>
                   <div>
                     <span>В сети</span>
-                    <strong>
-                      {available.toString().padStart(2, "0")}
-                      <small>
-                        {" "}
-                        / {devices.length.toString().padStart(2, "0")}
-                      </small>
-                    </strong>
-                  </div>
-                  <div className="mini-bars" aria-hidden="true">
-                    {Array.from({ length: 10 }, (_, i) => (
-                      <i
-                        key={i}
-                        className={
-                          devices.length &&
-                          i < (available / devices.length) * 10
-                            ? "lit"
-                            : ""
-                        }
-                      />
-                    ))}
+                    <strong>{available}</strong>
                   </div>
                 </div>
                 <div className="stat">
-                  <div className="stat-icon pink">
-                    <Lightbulb size={20} />
-                  </div>
+                  <div className="stat-icon"><Lightbulb size={18} aria-hidden="true" /></div>
                   <div>
-                    <span>Сейчас включено</span>
-                    <strong>{active.toString().padStart(2, "0")}</strong>
+                    <span>Включены</span>
+                    <strong>{active}</strong>
                   </div>
                 </div>
-              </section>
+              </section>}
               <section className="devices-section">
                 <div className="device-toolbar">
                   <div
@@ -930,27 +933,27 @@ function App() {
                     aria-label="Доступность"
                   >
                     <button
-                      className={filter === "all" ? "selected" : ""}
+                      aria-pressed={filter === "all"}
                       onClick={() => setFilter("all")}
                     >
                       Все устройства
                     </button>
                     <button
-                      className={filter === "online" ? "selected" : ""}
+                      aria-pressed={filter === "online"}
                       onClick={() => setFilter("online")}
                     >
                       В сети
                     </button>
                     <button
-                      className={filter === "offline" ? "selected" : ""}
+                      aria-pressed={filter === "offline"}
                       onClick={() => setFilter("offline")}
                     >
                       Не в сети
                     </button>
                   </div>
                   <div className="search-controls">
-                    <div className="select-wrap">
-                      <House size={14} />
+                    <label className="select-wrap">
+                      <MapPin size={15} aria-hidden="true" />
                       <select
                         aria-label="Фильтр по комнате"
                         value={room}
@@ -961,8 +964,8 @@ function App() {
                           <option key={r}>{r}</option>
                         ))}
                       </select>
-                      <ChevronDown size={13} />
-                    </div>
+                      <ChevronDown size={13} aria-hidden="true" />
+                    </label>
                     <label className="search">
                       <Search size={16} />
                       <input
@@ -1024,49 +1027,37 @@ function App() {
             </>
           )}
           {view === "history" && (
-            <section className="history-section">
-              <p className="section-hint">Последние 30 попыток подключения. Коды подключения не сохраняются.</p>
-              {state?.operations.length ? (
-                <div className="history-list">
-                  {state.operations.map((o) => (
-                    <div className="history-row" key={o.id}>
-                      <span className={`history-icon ${o.state}`}>
-                        {o.state === "pending" ? (
-                          <LoaderCircle className="spin" size={20} />
-                        ) : o.state === "succeeded" ? (
-                          <Check size={20} />
-                        ) : (
-                          <CircleHelp size={20} />
-                        )}
-                      </span>
-                      <div>
-                        <strong>
-                          {o.state === "pending"
-                            ? "Подключаем устройство"
-                            : o.state === "succeeded"
-                              ? "Устройство подключено"
-                              : "Подключение не подтверждено"}
-                        </strong>
-                        <p>{o.message}</p>
-                        <time>{time(o.created_at)}</time>
-                      </div>
-                      {o.state === "pending" && (
-                        <button
-                          className="button secondary"
-                          onClick={() => {
-                            setOperationId(o.id);
-                            setAdding(true);
-                          }}
-                        >
-                          Открыть
-                        </button>
-                      )}
-                    </div>
-                  ))}
+            <section className="history-section" aria-label="Попытки подключения">
+              <p className="section-hint">Последние 30 попыток подключения</p>
+              {!state ? (
+                <div className="empty-state" role="status">
+                  <LoaderCircle size={24} className="spin" aria-hidden="true" />
+                  <p>Загружаем подключения…</p>
                 </div>
+              ) : state.operations.length ? (
+                <ul className="history-list">
+                  {state.operations.map(operation => {
+                    const status = operationStatuses[operation.state];
+                    const name = devices.find(device => device.id === operation.device_id)?.name;
+                    return <li className="history-row" key={operation.id}>
+                      <div className="history-summary">
+                        {name && <strong>{name}</strong>}
+                        <p>{operation.message}</p>
+                      </div>
+                      <Badge tone={status.tone} dot>{status.label}</Badge>
+                      <time dateTime={operation.created_at}>{time(operation.created_at)}</time>
+                      {operation.state === "pending" && (
+                        <button className="button secondary" onClick={() => {
+                          setOperationId(operation.id);
+                          setAdding(true);
+                        }}>Открыть</button>
+                      )}
+                    </li>;
+                  })}
+                </ul>
               ) : (
                 <div className="empty-state">
-                  <Activity size={33} />
+                  <Activity size={26} aria-hidden="true" />
                   <h3>Подключений пока нет</h3>
                 </div>
               )}
@@ -1074,34 +1065,31 @@ function App() {
           )}
         </main>
       </div>
-      {pending && !adding && (
-        <button
-          className="pending-float"
-          onClick={() => {
-            setOperationId(pending.id);
-            setAdding(true);
-          }}
-        >
-          <LoaderCircle className="spin" size={18} /> Подключаем устройство
-          <ChevronRight size={16} />
-        </button>
-      )}
-      {toast && (
-        <div
-          className={`toast ${toastError ? "toast-error" : ""}`}
-          role={toastError ? "alert" : "status"}
-        >
-          {toastError ? <CircleHelp size={19} /> : <Check size={19} />}
-          <span>{toast}</span>
+      {((pending && !adding) || toast) && <div className="feedback-stack" inert={menu}>
+        {pending && !adding && (
           <button
-            className="icon-button"
-            aria-label="Закрыть уведомление"
-            onClick={() => setToast("")}
+            className="pending-float"
+            onClick={() => {
+              setOperationId(pending.id);
+              setAdding(true);
+            }}
           >
-            <X size={16} />
+            <LoaderCircle className="spin" size={18} aria-hidden="true" /> Подключаем устройство
           </button>
-        </div>
-      )}
+        )}
+        {toast && (
+          <div
+            className={`toast ${toastError ? "toast-error" : ""}`}
+            role={toastError ? "alert" : "status"}
+          >
+            {toastError ? <CircleHelp size={19} aria-hidden="true" /> : <Check size={19} aria-hidden="true" />}
+            <span>{toast}</span>
+            <button className="icon-button" aria-label="Закрыть уведомление" onClick={() => setToast("")}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>}
       {adding && state && (
         <CommissionModal
           state={state}
@@ -1132,33 +1120,35 @@ function App() {
           <dl className="system-details">
             <div>
               <dt>Режим работы</dt>
-              <dd>{demo ? "Демонстрационный" : "Реальные устройства"}</dd>
+              <dd>{state ? <Badge tone={demo ? "accent" : "neutral"}>{demo ? "Демонстрационный" : "Реальные устройства"}</Badge> : "Ожидание данных"}</dd>
             </div>
             <div>
               <dt>Веб-панель</dt>
-              <dd>{online ? "На связи" : "Нет соединения"}</dd>
+              <dd><Badge tone={online ? "success" : state ? "warning" : "neutral"} dot>
+                {online ? "На связи" : state ? "Нет соединения" : "Соединение…"}
+              </Badge></dd>
             </div>
             <div>
               <dt>Matter-контроллер</dt>
-              <dd>{connected ? "Подключён" : "Недоступен"}</dd>
+              <dd><Badge tone={connectionTone} dot>{connected ? "Подключён" : connectionStatus}</Badge></dd>
             </div>
             <div>
               <dt>Подключённые устройства</dt>
-              <dd>{devices.length}</dd>
+              <dd>{state ? devices.length : "—"}</dd>
             </div>
             <div>
               <dt>Доступ</dt>
               <dd>Локальная сеть, без пароля</dd>
             </div>
           </dl>
-          <div className="instruction">
+          {state && <div className="instruction">
             <ShieldCheck size={22} />
             <p>
               {demo
                 ? "Устройства в этом режиме виртуальные. Все изменения сохраняются отдельно от реальной Matter-сети."
                 : "Для подключения откройте совместный доступ Matter в текущей экосистеме. Для Thread нужен существующий Border Router."}
             </p>
-          </div>
+          </div>}
           <div className="modal-actions">
             <button
               className="button secondary"
