@@ -21,16 +21,21 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
   await page
     .getByRole("button", { name: "Добавить устройство", exact: true })
     .click();
+  const code = page.getByRole("textbox", { name: "Matter-код", exact: true });
   await page
-    .getByRole("textbox", { name: "Matter-код", exact: true })
-    .fill("invalid");
+    .getByRole("button", { name: "3497-011-2332", exact: true })
+    .click();
+  await expect(code).toHaveValue("3497-011-2332");
+  await code.fill("invalid");
   await page.getByRole("button", { name: "Подключить", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText(
     "Проверьте введённые данные",
   );
-  await page
-    .getByRole("textbox", { name: "Matter-код", exact: true })
-    .fill("34970112332");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText("34970112332"));
+  await code.selectText();
+  await code.press("ControlOrMeta+V");
+  await expect(code).toHaveValue("3497-011-2332");
   await page.getByRole("button", { name: "Подключить", exact: true }).click();
   await expect(
     page.getByText("Соединение установлено", { exact: true }),

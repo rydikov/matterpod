@@ -407,6 +407,8 @@ function DeviceEditor({
   );
 }
 
+const demoMatterCode = "3497-011-2332";
+
 function CommissionModal({
   state,
   operation,
@@ -435,6 +437,20 @@ function CommissionModal({
     }
   }, [device?.id]);
   const step = active?.state === "succeeded" ? 3 : active ? 2 : 1;
+  function pasteCode(e: React.ClipboardEvent<HTMLInputElement>) {
+    const { selectionStart, selectionEnd, value } = e.currentTarget;
+    if (selectionStart !== 0 || selectionEnd !== value.length) return;
+
+    const pastedCode = e.clipboardData.getData("text/plain").trim();
+    const formattedCode = pastedCode.replace(
+      /^(\d{4})(\d{3})(\d{4})$/,
+      "$1-$2-$3",
+    );
+    if (formattedCode === pastedCode) return;
+
+    e.preventDefault();
+    setCode(formattedCode);
+  }
   async function connect(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -492,8 +508,8 @@ function CommissionModal({
           {state.status.mode === "demo" && (
             <p className="demo-hint">
               Деморежим: используйте код{" "}
-              <button type="button" onClick={() => setCode("34970112332")}>
-                3497-011-2332
+              <button type="button" onClick={() => setCode(demoMatterCode)}>
+                {demoMatterCode}
               </button>
               . Реальное устройство не подключается.
             </p>
@@ -504,6 +520,7 @@ function CommissionModal({
               className="code-input"
               value={code}
               onChange={(e) => setCode(e.target.value)}
+              onPaste={pasteCode}
               placeholder="0000-000-0000"
               maxLength={128}
               autoComplete="off"
