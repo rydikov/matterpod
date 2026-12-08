@@ -5,4 +5,4 @@ services:
     group_add:
       - "${VOICE_AUDIO_GID:?Set VOICE_AUDIO_GID to the numeric audio group GID}"
     environment:
-      VOICE_AUDIO__SOURCE: microphone
+      VOICE_AUDIO__SOURCE: ${VOICE_AUDIO__SOURCE:-microphone}

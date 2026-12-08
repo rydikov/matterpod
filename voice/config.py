@@ -21,6 +21,7 @@ class AudioConfig(Settings):
     format: Literal["s16le"] = "s16le"
     frame_duration_ms: Literal[20] = 20
     microphone_device: str | int | None = None
+    speaker_device: str = Field(default="default", min_length=1)
     capture_sample_rate: int = Field(default=48000, ge=8000, le=192000)
     capture_channels: Literal[1, 2] = 1
     wav_path: Path | None = None

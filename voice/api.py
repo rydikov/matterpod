@@ -151,7 +151,7 @@ def create_app(config: Config | None = None, *, component_loader=load_components
     async def metrics():
         return Response(generate_latest(app.state.service.metrics.registry), headers={"Content-Type": CONTENT_TYPE_LATEST})
 
-    async def process(request, kind, mode, execute=False, session_id=None):
+    async def process(request, kind, mode, execute=False, session_id=None, *, play_feedback=False):
         svc = app.state.service
         if execute and not cfg.wake_word.enabled:
             raise VoiceError("wake_word_required", "Execution requires wake word detection", 409)
@@ -166,7 +166,9 @@ def create_app(config: Config | None = None, *, component_loader=load_components
             try:
                 if kind == "transcribe":
                     return await until_disconnect(request, svc.transcribe(source.samples, ("http_wav", False, session_id) if session_id else None))
-                result = await until_disconnect(request, svc.http_pipeline.run(source, wake_only=kind == "wake-word", execute=execute, session_id=session_id))
+                result = await until_disconnect(request, svc.http_pipeline.run(
+                    source, wake_only=kind == "wake-word", execute=execute, session_id=session_id, play_feedback=play_feedback,
+                ))
                 key = "activations" if kind == "wake-word" else "results"
                 return {"success": True, key: result}
             finally:
@@ -181,9 +183,10 @@ def create_app(config: Config | None = None, *, component_loader=load_components
         return await process(request, "wake-word", mode)
 
     @app.post("/api/v1/pipeline", openapi_extra=UPLOAD_SCHEMA)
-    async def pipeline(request: Request, mode: Literal["batch", "realtime"] = "batch", execute: bool = False, session_id: SessionId = None):
+    async def pipeline(request: Request, mode: Literal["batch", "realtime"] = "batch", execute: bool = False,
+                       session_id: SessionId = None, play_feedback: bool = False):
         try:
-            return await process(request, "pipeline", mode, execute, session_id)
+            return await process(request, "pipeline", mode, execute, session_id, play_feedback=play_feedback)
         except VoiceError as exc:
             app.state.service.journal.record("http_wav", code=exc.code, outcome="failed")
             raise

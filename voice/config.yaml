@@ -6,6 +6,7 @@ audio:
   format: s16le
   frame_duration_ms: 20
   microphone_device: null
+  speaker_device: default
   capture_sample_rate: 48000
   capture_channels: 1
   wav_path: null

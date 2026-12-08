@@ -131,7 +131,9 @@ test("capture all sections in light and dark themes on desktop and mobile", asyn
         await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
         await page.getByRole("combobox", { name: "Цветовая тема" }).selectOption(theme);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-        await expect(page.locator(".topbar-status")).toHaveText("На связи");
+        const connection = page.locator(".topbar-status");
+        await expect(connection.getByRole("img", { name: "На связи" })).toBeVisible();
+        await expect(connection).toHaveText("");
         if (slug === "voice") await expect(page.getByText("Алиса, включи свет в гостиной", { exact: false })).toBeVisible();
         if (slug === "devices") await expect(page.getByRole("heading", { name: "Орбитальный свет" })).toBeVisible();
         if (slug === "history") await expect(page.getByText("Ошибка подключения", { exact: true }).first()).toBeVisible();

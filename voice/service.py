@@ -6,6 +6,7 @@ import time
 from .audio import MicrophoneAudioSource, WavAudioSource
 from .backends import load_components
 from .contracts import State, VoiceError
+from .feedback import FeedbackPlayer
 from .gigaedge import GigaEdge
 from .router import IntentRouter
 from .intent import IntentRecognizer
@@ -25,6 +26,7 @@ class VoiceService:
         self.router = IntentRouter(self.intent_recognizer, self.matter, self.edge)
         self.edge_loading = None
         self.journal = VoiceJournal()
+        self.feedback = FeedbackPlayer(config.audio.speaker_device)
         self.metrics = Metrics()
         self.events = EventBus(self.metrics)
         self.admission = asyncio.Lock()
@@ -39,6 +41,7 @@ class VoiceService:
         self.sampler = None
 
     async def start(self):
+        self.feedback.start()
         self.edge_loading = asyncio.create_task(self.edge.start())
         self.sampler = asyncio.create_task(self._sample())
         try:
@@ -53,10 +56,12 @@ class VoiceService:
             wake_background = await asyncio.to_thread(components.wake_factory)
             executor = self.matter.execute if self.matter else None
             self.http_pipeline = VoicePipeline(self.config, wake_http, components.vad_factory(), self.scheduler,
-                                               self.metrics, executor=executor, journal=self.journal, router=self.router)
+                                               self.metrics, executor=executor, journal=self.journal, router=self.router,
+                                               feedback=self.feedback)
             self.background_pipeline = VoicePipeline(
                 self.config, wake_background, components.vad_factory(), self.scheduler, self.metrics,
                 source_name="background", emit=self.events.publish, executor=executor, journal=self.journal, router=self.router,
+                feedback=self.feedback,
             )
             self.models_ready = True
             if self.config.audio.source != "none":
@@ -126,7 +131,7 @@ class VoiceService:
                     )
                 self.source_error = None
                 execute = self.config.audio.source == "microphone" and self.config.wake_word.enabled and self.matter is not None
-                await self.background_pipeline.run(self.source, collect_results=False, execute=execute)
+                await self.background_pipeline.run(self.source, collect_results=False, execute=execute, play_feedback=execute)
                 self.events.publish("source_completed", {"source": self.config.audio.source})
                 return
             except asyncio.CancelledError:
@@ -152,6 +157,7 @@ class VoiceService:
             self.background.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.background
+        await self.feedback.close()
         if self.scheduler:
             await self.scheduler.close()
         if self.sampler:

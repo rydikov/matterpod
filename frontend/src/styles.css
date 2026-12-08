@@ -208,6 +208,7 @@ main > :is(.demo-banner, .connection-warning) { margin-block-end: var(--space-6)
 .tone-warning { --tone: var(--warning); --tint: var(--warning-tint); }
 .tone-danger { --tone: var(--danger); --tint: var(--danger-tint); }
 .status-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.topbar-status > .status-dot { display: block; width: 8px; height: 8px; color: var(--success); }
 
 .button, .icon-button {
   display: inline-flex;

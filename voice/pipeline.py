@@ -12,13 +12,16 @@ from .contracts import ExecutionResult, SAMPLE_RATE, State, VoiceError
 
 
 class VoicePipeline:
-    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None, executor=None, journal=None, router=None):
+    def __init__(self, config, wake, vad, scheduler, metrics, *, source_name="http", emit=None,
+                 executor=None, journal=None, router=None, feedback=None):
         self.config, self.wake, self.vad = config, wake, vad
         self.scheduler, self.metrics = scheduler, metrics
         self.journal = journal
         self.journal_source = "http_wav" if source_name == "http" else config.audio.source
         self.router = router
         self.executor = executor
+        self.feedback = feedback
+        self.microphone_feedback = feedback if self.journal_source == "microphone" else None
         self.source_name = source_name
         self.emit = emit or (lambda kind, data: None)
         self.state = State.IDLE
@@ -42,6 +45,8 @@ class VoicePipeline:
 
     def transition(self, state):
         self.state = state
+        if self.microphone_feedback:
+            self.microphone_feedback.set_capturing(state in {State.WAKE_WORD_DETECTED, State.WAITING_FOR_SPEECH, State.RECORDING})
         self.metrics.transition(self.source_name, state)
         self.emit("state", {"state": state.value})
         logging.getLogger("voice").info("state", extra={"fields": {"source": self.source_name, "state": state.value}})
@@ -102,7 +107,7 @@ class VoicePipeline:
         logging.getLogger("voice").info("recognition", extra={"fields": fields})
         return result
 
-    async def _vad_frame(self, frame, offset, valid=None):
+    async def _vad_frame(self, frame, offset, valid=None, *, feedback=None):
         cfg = self.config.vad
         count = len(frame) if valid is None else valid
         samples = frame[:count]
@@ -121,8 +126,11 @@ class VoicePipeline:
                 self.silence = 0
                 self.transition(State.RECORDING)
             elif (offset + count - self.wait_started) * 1000 >= cfg.speech_start_timeout_ms * SAMPLE_RATE:
-                if self.activated and self.journal:
-                    self.journal.record(self.journal_source, code="speech_start_timeout")
+                if self.activated:
+                    if self.journal:
+                        self.journal.record(self.journal_source, code="speech_start_timeout")
+                    if feedback:
+                        feedback.enqueue(confirmed=False)
                 self.error(VoiceError("speech_start_timeout", "No speech after activation"))
                 self.idle()
         elif self.state == State.RECORDING:
@@ -135,7 +143,7 @@ class VoicePipeline:
                 return "silence"
         return None
 
-    async def run(self, source, *, collect_results=True, wake_only=False, execute=False, session_id=None):
+    async def run(self, source, *, collect_results=True, wake_only=False, execute=False, session_id=None, play_feedback=False):
         if execute and (not self.config.wake_word.enabled or wake_only):
             raise VoiceError("wake_word_required", "Execution requires wake word detection", 409)
         if execute and self.executor is None:
@@ -151,6 +159,9 @@ class VoicePipeline:
         recognition = None
         last_end = 0
         had_wake = False
+        feedback = self.feedback if execute and play_feedback else None
+        microphone = self.microphone_feedback
+        muted = False
 
         async def finish():
             nonlocal recognition
@@ -158,8 +169,12 @@ class VoicePipeline:
                 result = await recognition
                 if collect_results:
                     results.append(result)
+                if feedback and result.execution is not None:
+                    feedback.enqueue(confirmed=result.execution.status == "confirmed")
             except VoiceError as exc:
                 self.error(exc)
+                if feedback:
+                    feedback.enqueue(confirmed=False)
                 if self.source_name == "http":
                     raise
                 if self.journal:
@@ -177,12 +192,21 @@ class VoicePipeline:
                     else:
                         # Continue draining the real-time source while ASR runs.
                         continue
+                if microphone and microphone.playing:
+                    if not muted:
+                        self.wake_frames.reset()
+                        self.wake.reset()
+                    muted = True
+                    continue
+                muted = False
                 if self.state == State.IDLE:
                     if not self.config.wake_word.enabled and not wake_only:
                         self.wait_for_speech(packet.offset)
                     else:
                         for frame in self.wake_frames.push(packet.samples):
                             score = await asyncio.to_thread(self.wake.predict, frame)
+                            if microphone and microphone.playing:
+                                break
                             if score < self.config.wake_word.threshold:
                                 self.wake_armed = True
                             if self.wake_armed and score >= self.config.wake_word.threshold and packet.offset >= self.cooldown_until:
@@ -206,7 +230,7 @@ class VoicePipeline:
                         continue
                 if self.state in {State.WAITING_FOR_SPEECH, State.RECORDING}:
                     for frame in self.vad_frames.push(packet.samples):
-                        reason = await self._vad_frame(frame, last_end - len(self.vad_frames.data) - len(frame))
+                        reason = await self._vad_frame(frame, last_end - len(self.vad_frames.data) - len(frame), feedback=feedback)
                         if reason:
                             recognition = asyncio.create_task(self.recognize(reason, execute, key))
                             # Start the task before the source supplies another frame.
@@ -219,18 +243,21 @@ class VoicePipeline:
             elif not wake_only:
                 tail = self.vad_frames.data.copy()
                 if len(tail) and self.state in {State.WAITING_FOR_SPEECH, State.RECORDING}:
-                    reason = await self._vad_frame(np.pad(tail, (0, self.vad.frame_samples - len(tail))), last_end - len(tail), len(tail))
+                    reason = await self._vad_frame(np.pad(tail, (0, self.vad.frame_samples - len(tail))),
+                                                   last_end - len(tail), len(tail), feedback=feedback)
                 else:
                     reason = None
                 if self.state == State.RECORDING:
                     recognition = asyncio.create_task(self.recognize(reason or "end_of_stream", execute, key))
                     await finish()
-            if self.journal and not wake_only:
-                if self.activated and self.state == State.WAITING_FOR_SPEECH:
+            if self.activated and self.state == State.WAITING_FOR_SPEECH:
+                if self.journal:
                     self.journal.record(self.journal_source, code="no_speech")
-                elif self.source_name == "http" and not results and not had_wake:
-                    code = "wake_not_detected" if self.config.wake_word.enabled else "no_speech"
-                    self.journal.record(self.journal_source, code=code)
+                if feedback:
+                    feedback.enqueue(confirmed=False)
+            elif self.journal and not wake_only and self.source_name == "http" and not results and not had_wake:
+                code = "wake_not_detected" if self.config.wake_word.enabled else "no_speech"
+                self.journal.record(self.journal_source, code=code)
             return activations if wake_only else results
         except VoiceError as exc:
             if self.state != State.IDLE:

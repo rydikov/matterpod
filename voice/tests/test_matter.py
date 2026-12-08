@@ -9,7 +9,7 @@ import pytest
 from voice.api import create_app
 from voice.audio import WavAudioSource
 from voice.config import MatterConfig
-from voice.contracts import RecognitionResult
+from voice.contracts import AudioFrame, ExecutionResult, RecognitionResult, VoiceError
 from voice.matter import MatterControl
 from .conftest import signal, wav_bytes
 
@@ -155,12 +155,14 @@ async def test_audio_execution_requires_own_wake(config, components, catalog, mo
 async def test_microphone_wake_is_not_shared_with_http(config, components, catalog, monkeypatch):
     control, devices = catalog
     wake_sent, resume = asyncio.Event(), asyncio.Event()
+    playback_started, playback_finished = asyncio.Event(), asyncio.Event()
+    samples = signal((80, 25000), (320, 4000), (200, 0))
 
     class TestMicrophone(WavAudioSource):
         ready = True
 
         def __init__(self, _):
-            super().__init__(signal((80, 25000), (320, 4000), (200, 0)))
+            super().__init__(samples)
 
         async def __aiter__(self):
             async for packet in super().__aiter__():
@@ -168,11 +170,26 @@ async def test_microphone_wake_is_not_shared_with_http(config, components, catal
                     wake_sent.set()
                     await resume.wait()
                 yield packet
+            # A wake-like signal reaches the microphone while the speaker is playing.
+            await playback_started.wait()
+            async for packet in WavAudioSource(samples):
+                yield AudioFrame(packet.samples, len(samples) + packet.offset)
+            playback_finished.set()
 
     config.audio.source = "microphone"
     config.matter.enabled = config.wake_word.enabled = True
+    config.wake_word.cooldown_ms = 0
     monkeypatch.setattr("voice.service.MicrophoneAudioSource", TestMicrophone)
     monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+    played = asyncio.Queue()
+
+    async def play(_, filename):
+        played.put_nowait(filename)
+        playback_started.set()
+        await playback_finished.wait()
+        return 0
+
+    monkeypatch.setattr("voice.feedback.FeedbackPlayer._play", play)
     control.call = AsyncMock(return_value=SimpleNamespace(is_error=False, structured_content={
         "mode": "demo", "data": {"device_id": devices[0]["id"], "endpoint_id": 7, "confirmed_power": True}}))
     app = create_app(config, component_loader=lambda _: components)
@@ -188,6 +205,7 @@ async def test_microphone_wake_is_not_shared_with_http(config, components, catal
         resume.set()
         await asyncio.wait_for(svc.background, 5)
         control.call.assert_awaited_once()
+        assert await asyncio.wait_for(played.get(), 5) == "success.wav"
         executions = [e for e in (events.get_nowait() for _ in range(events.qsize())) if e["event"] == "execution"]
         assert len(executions) == 1 and executions[0]["status"] == "confirmed"
         overview = (await client.get("/api/v1/overview")).json()
@@ -195,3 +213,55 @@ async def test_microphone_wake_is_not_shared_with_http(config, components, catal
         assert [(r["source"], r["outcome"]) for r in rows] == [("http_wav", "skipped"), ("microphone", "confirmed")]
         assert rows[1]["mode"] == "demo" and rows[1]["intent"]["command"]["device"] == devices[0]["id"]
         assert rows[0]["id"] != rows[1]["id"]
+
+
+async def test_wav_feedback_is_opt_in_and_independent_of_api_result(config, components, catalog, monkeypatch):
+    control, _ = catalog
+    config.wake_word.enabled = config.matter.enabled = True
+    control.execute = AsyncMock(return_value=ExecutionResult(status="confirmed", mode="demo"))
+    monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+    played = asyncio.Queue()
+
+    async def unavailable(_, filename):
+        played.put_nowait(filename)
+        raise FileNotFoundError("aplay")
+
+    monkeypatch.setattr("voice.feedback.FeedbackPlayer._play", unavailable)
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        wake, speech, pause = (80, 25000), (320, 4000), (200, 0)
+
+        async def upload(query, *parts):
+            return await client.post("/api/v1/pipeline?" + query, files={"file": ("command.wav", wav_bytes(signal(*parts)))})
+
+        response = await upload("execute=true", wake, speech, pause)
+        assert response.json()["results"][0]["execution"]["status"] == "confirmed"
+        response = await upload("play_feedback=true", wake, speech, pause)
+        assert response.json()["results"][0]["execution"] is None
+        query = "execute=true&play_feedback=true"
+        assert (await upload(query, speech, pause)).json()["results"] == []
+        assert played.empty()
+
+        for status in ("confirmed", "partial_failure", "failed", "unconfirmed", "skipped"):
+            execution = ExecutionResult(status=status, mode="demo", code=None if status == "confirmed" else "test_error")
+            control.execute.return_value = execution
+            response = await upload(query, wake, speech, pause)
+            assert response.status_code == 200
+            assert response.json()["results"][0]["execution"] == execution.model_dump()
+            expected = "success.wav" if status == "confirmed" else "intent_error.wav"
+            assert await asyncio.wait_for(played.get(), 5) == expected
+
+        for silence in ((80, 0), (500, 0)):
+            assert (await upload(query, wake, silence)).json()["results"] == []
+            assert await asyncio.wait_for(played.get(), 5) == "intent_error.wav"
+
+        def fail_recognition(*_):
+            raise VoiceError("recognition_failed", "Cannot recognize audio", 503)
+
+        components.recognizer.recognize = fail_recognition
+        response = await upload(query, wake, speech, pause)
+        assert response.status_code == 503 and response.json()["error"]["code"] == "recognition_failed"
+        assert await asyncio.wait_for(played.get(), 5) == "intent_error.wav"
+        assert (await client.get("/health")).status_code == 200
+        assert played.empty()

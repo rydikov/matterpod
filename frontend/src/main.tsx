@@ -870,7 +870,9 @@ function App() {
               <h1>{view === "history" ? "Журнал подключений" : viewLabels[view]}</h1>
             </div>
             <div className="topbar-status" role="status">
-              <Badge tone={connectionTone} dot>{connectionStatus}</Badge>
+              {connected
+                ? <span className="status-dot" role="img" aria-label={connectionStatus} />
+                : <Badge tone={connectionTone} dot>{connectionStatus}</Badge>}
             </div>
             <ThemeControl />
             {view === "devices" && (
