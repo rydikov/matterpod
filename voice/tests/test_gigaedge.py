@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from voice.api import create_app
+from voice.contracts import VoiceError
 from voice.gigaedge import GigaEdge
 from voice.router import IntentRouter
 from .conftest import signal, wav_bytes
@@ -128,9 +129,57 @@ async def test_llm_http_diagnostics_do_not_execute(config, components, setup, mo
         assert direct["intent_result"]["handler"] == "gigaedge" and direct["execution"] is None
         result = (await client.post("/api/v1/pipeline", files=upload)).json()["results"][0]
         assert result["execution"] is None and len(result["intent_result"]["actions"]) == 2
+        assert "gigaedge_diagnostics" not in result["intent_result"]
+        overview = (await client.get("/api/v1/overview")).json()
+        response, = overview["entries"][-1]["gigaedge_diagnostics"]
+        assert response["expected_calls"] == 2
+        assert [(proposal["call"], proposal["device_name"], proposal["decision"]) for proposal in response["calls"]] == [
+            (call(0, False), "Люстра", "accepted"), (call(1, True), "Торшер", "accepted"),
+        ]
         assert (await client.post("/api/v1/pipeline?execute=true", files={
             "file": ("no-wake.wav", wav_bytes(signal((320, 4000), (200, 0))))})).json()["results"] == []
         control.call.assert_not_awaited()
+
+
+async def test_journal_keeps_skipped_calls_and_generation_errors(config, components, setup, monkeypatch):
+    _, control, _, model = setup
+    config.matter.enabled = config.wake_word.enabled = True
+    components.recognizer.recognize = lambda *_: transcript("Выключи весь свет в доме")
+    monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        app.state.service.router.model = model
+        wake = wav_bytes(signal((80, 25000), (320, 4000), (200, 0)))
+        upload = {"file": ("command.wav", wake)}
+        path = "/api/v1/pipeline?execute=true"
+        calls = [call(0, False), call(1, False)]
+        model.generate.return_value = calls
+        result, = (await client.post(path, files=upload)).json()["results"]
+        assert result["execution"]["status"] == "skipped"
+        model.generate.side_effect = VoiceError("gigaedge_incomplete", "Incomplete generation")
+        await client.post(path, files=upload)
+
+        first, second = (await client.get("/api/v1/overview")).json()["entries"]
+        first_response, = first["gigaedge_diagnostics"]
+        assert first["code"] == second["code"] == "gigaedge_incomplete"
+        assert first_response["expected_calls"] == 1
+        assert [item["call"] for item in first_response["calls"]] == calls
+        assert [item["decision"] for item in first_response["calls"]] == [None, None]
+        assert second["gigaedge_diagnostics"] == [{"clause": None, "expected_calls": 1, "calls": None}]
+        control.call.assert_not_awaited()
+
+
+async def test_diagnostics_keeps_separate_responses_for_each_retry(setup):
+    router, _, _, model = setup
+    model.generate.side_effect = [[call(0, False)], [call(0, False)], [call(3, True)]]
+
+    result = await router.parse("Погаси люстру на кухне и включи торшер в гостиной")
+
+    first, kitchen, living_room = result._gigaedge_responses
+    assert first.expected_calls == 2 and first.calls[0].decision is None
+    assert kitchen.clause == "Погаси люстру на кухне" and kitchen.calls[0].decision == "accepted"
+    assert living_room.clause == "включи торшер в гостиной" and living_room.calls[0].decision == "unknown_endpoint"
 
 
 async def test_error_loading_weights_keeps_routing(tmp_path, setup):

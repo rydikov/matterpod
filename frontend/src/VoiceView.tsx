@@ -11,6 +11,17 @@ type Channel = {
   device: string; endpoint_id: number; success: boolean; code: string | null;
   device_name?: string | null; endpoint_name?: string | null;
 };
+type GigaEdgeResponse = {
+  clause: string | null;
+  expected_calls: number;
+  calls: {
+    call: unknown;
+    device_name: string | null;
+    endpoint_name: string | null;
+    room: string | null;
+    decision: string | null;
+  }[] | null;
+};
 type Entry = {
   id: string; at: string; source: string; text: string | null; code: string | null;
   outcome: string; mode: string | null;
@@ -20,6 +31,7 @@ type Entry = {
     actions?: Action[];
   } | null;
   channels: Channel[];
+  gigaedge_diagnostics?: GigaEdgeResponse[];
 };
 type Overview = {
   status: {
@@ -158,6 +170,34 @@ function ChannelResults({ channels }: { channels: Channel[] }) {
   </details>;
 }
 
+function GigaEdgeDiagnostics({ responses, code }: { responses: GigaEdgeResponse[]; code?: string | null }) {
+  const error = code ? reason(code) : "Ответ модели недоступен";
+
+  return <details className="voice-details">
+    <summary>Диагностика GigaEdge</summary>
+    {!responses.length && <p className="voice-attempt-reason">{error}</p>}
+    {responses.map(({ clause, calls, expected_calls }, index) => <div className="voice-diagnostic-response" key={index}>
+      {clause && <strong>«{clause}»</strong>}
+      {calls === null ? <p className="voice-attempt-reason">{error}</p> : <>
+        {calls.length !== expected_calls && <p className="voice-attempt-reason">
+          Вызовов от модели — {calls.length}, ожидалось — {expected_calls}. Список пропущен.
+        </p>}
+        {!!calls.length && <ul className="voice-detail-list">
+          {calls.map(({ call, device_name, endpoint_name, room, decision }, callIndex) => {
+            const target = [device_name, endpoint_name, room].filter(Boolean).join(" · ");
+
+            return <li className="voice-diagnostic-call" key={callIndex}>
+              {target && <strong>{target}</strong>}
+              {decision && <p>{decision === "accepted" ? "Принят при разборе" : reason(decision)}</p>}
+              <pre>{JSON.stringify(call, null, 2)}</pre>
+            </li>;
+          })}
+        </ul>}
+      </>}
+    </div>)}
+  </details>;
+}
+
 function ActionRow({ step, status, groupDevices }: { step: Action; status: string; groupDevices: string | null }) {
   const cmd = step.command;
   const roomAction = cmd?.intent === "light.room_on" || cmd?.intent === "light.room_off";
@@ -228,6 +268,7 @@ const Attempt = memo(function Attempt({ entry }: { entry: Entry }) {
         </ol>}
         {entry.channels.length > 0 && <ChannelResults channels={entry.channels} />}
       </section>}
+      {entry.gigaedge_diagnostics && <GigaEdgeDiagnostics responses={entry.gigaedge_diagnostics} code={intent?.code} />}
       <Candidates commands={steps.length ? [] : intent?.candidates ?? []} />
     </article>
   </li>;

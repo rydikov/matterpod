@@ -5,7 +5,7 @@ import time
 from collections import Counter, OrderedDict, deque
 
 from .contracts import VoiceError
-from .intent import Command, IntentResult, ProposedAction
+from .intent import Command, GigaEdgeCall, GigaEdgeResponse, IntentResult, ProposedAction
 
 CATEGORIES = {"light": "light", "outlet": "socket", "switch": "socket"}
 OUTCOMES = {"confirmed": "выполнено", "diagnostic": "предложено", "skipped": "пропущено",
@@ -135,47 +135,70 @@ class IntentRouter:
         start = time.perf_counter()
         result = await asyncio.to_thread(self.hassil.recognize, text)
         if result.status == "unknown" and text.strip():
+            responses = []
             try:
                 async with asyncio.timeout(35):
-                    result = await self._fallback(text, list(self.sessions.get(key, ())))
+                    result = await self._fallback(text, list(self.sessions.get(key, ())), responses)
             except TimeoutError:
                 result = IntentResult(status="unknown", handler="gigaedge", code="gigaedge_timeout")
             except VoiceError as exc:
                 result = IntentResult(status="unknown", handler="gigaedge", code=exc.code)
+            result._gigaedge_responses = responses
         elif result.command:
             result.actions = [ProposedAction(command=result.command)]
         result.parse_duration_ms = (time.perf_counter() - start) * 1000
         return result
 
-    async def _fallback(self, text, history):
+    async def _generate(self, text, history, scene, mapping, responses, *, expected_calls=1, clause=None):
+        response = GigaEdgeResponse(clause=clause, expected_calls=expected_calls)
+        responses.append(response)
+        calls = await self.model.generate(scene, clean(text), history)
+        response.calls = []
+        for call in calls:
+            args = call.get("arguments") if isinstance(call, dict) else None
+            device_id = args.get("device_id") if isinstance(args, dict) else None
+            target = mapping.get(device_id) if isinstance(device_id, str) else None
+            proposal = GigaEdgeCall(call=call)
+            if target is not None:
+                proposal.device_name = target.device_name
+                proposal.endpoint_name = target.endpoint_name
+                proposal.room = target.room
+            response.calls.append(proposal)
+        return response.calls
+
+    async def _fallback(self, text, history, responses):
         if not self.model.ready:
             raise VoiceError(self.model.error or "gigaedge_unavailable", "GigaEdge unavailable")
         if not self.matter or not await self.matter.refresh(if_stale=True):
             raise VoiceError("catalog_unavailable", "No current device catalog")
         snapshot = self.matter.recognizer
         scene, mapping = scene_for(snapshot.targets)
-        calls = await self.model.generate(scene, clean(text), history)
         clauses = re.split(r"\s+(?:и(?:\s+затем)?|а\s+затем)\s+|\s*;\s*", text, flags=re.I)
         clauses = [c.strip(" ,.") for c in clauses if c.strip(" ,.")]
+        calls = await self._generate(text, history, scene, mapping, responses, expected_calls=max(1, len(clauses)))
         actions = []
         if len(clauses) > 1:
             # Match each proposal to its own clause. For a short batch ask about
             # unresolved clauses independently instead of shifting actions to the wrong room.
             for i, clause in enumerate(clauses):
+                proposed = [calls[i]] if len(calls) == len(clauses) else []
                 part = await asyncio.to_thread(snapshot.recognize, clause)
                 if part.status in {"ambiguous", "unsupported"}:
-                    actions.append(ProposedAction(code=part.status, candidates=part.candidates))
-                    continue
-                if len(calls) == len(clauses):
-                    proposed = [calls[i]]
+                    action = ProposedAction(code=part.status, candidates=part.candidates)
                 else:
-                    proposed = await self.model.generate(scene, clean(clause), history)
-                action = self._single(proposed, clause, mapping, history)
-                if part.command and action.command and part.command != action.command:
-                    action = ProposedAction(code="target_mismatch")
+                    if not proposed:
+                        proposed = await self._generate(clause, history, scene, mapping, responses, clause=clause)
+                    action = self._single(proposed, clause, mapping, history)
+                    if part.command and action.command and part.command != action.command:
+                        action = ProposedAction(code="target_mismatch")
+                if len(proposed) == 1:
+                    proposed[0].decision = action.code or "accepted"
                 actions.append(action)
         else:
-            actions.append(self._single(calls, text, mapping, history))
+            action = self._single(calls, text, mapping, history)
+            if len(calls) == 1:
+                calls[0].decision = action.code or "accepted"
+            actions.append(action)
         valid = [a.command for a in actions if a.command]
         candidates = [c for a in actions for c in a.candidates]
         status = "matched" if valid else "ambiguous" if candidates else "unknown"
@@ -190,4 +213,4 @@ class IntentRouter:
             return ProposedAction(code="unknown")
         if len(calls) != 1:
             return ProposedAction(code="gigaedge_incomplete")
-        return checked_call(calls[0], mapping, clause, self.matter.vocabulary, history)
+        return checked_call(calls[0].call, mapping, clause, self.matter.vocabulary, history)

@@ -102,6 +102,46 @@ test("journal keeps the reader's position while its 100 entries update", async (
   await expect(group.getByText("Устройство недоступно", { exact: true })).toBeVisible();
 });
 
+test("journal expands GigaEdge calls and shows why they were skipped", async ({ page }) => {
+  const skipped = {
+    ...entry(89, "Выключи весь свет в доме"),
+    outcome: "skipped",
+    code: "gigaedge_incomplete",
+    intent: { ...entry(89).intent, command: null, handler: "gigaedge", code: "gigaedge_incomplete" },
+    gigaedge_diagnostics: [{
+      clause: null,
+      expected_calls: 1,
+      calls: ["light_0", "light_1"].map(device_id => ({
+        call: { name: "set_device_parameter", arguments: { device_id, parameter_name: "on_off", value: false } },
+        device_name: "Люстра", endpoint_name: "Основной свет", room: "Гостиная", decision: null,
+      })),
+    }],
+  };
+  const error = {
+    ...skipped,
+    id: "90",
+    text: "Погаси торшер",
+    gigaedge_diagnostics: [{ clause: null, expected_calls: 1, calls: null }],
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/voice/overview", route => route.fulfill({ json: overview([entry(88), skipped, error]) }));
+  await page.goto("/voice");
+
+  const card = page.getByRole("article", { name: "«Выключи весь свет в доме»" });
+  const summary = card.getByText("Диагностика GigaEdge", { exact: true });
+  await expect(card.getByText("light_0", { exact: false })).toBeHidden();
+  await summary.click();
+  await expect(card.getByText("Вызовов от модели — 2, ожидалось — 1. Список пропущен.")).toBeVisible();
+  await expect(card.getByText("light_0", { exact: false })).toContainText('"value": false');
+  await expect(card.getByText("light_1", { exact: false })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+  const errorCard = page.getByRole("article", { name: "«Погаси торшер»" });
+  await errorCard.getByText("Диагностика GigaEdge", { exact: true }).click();
+  await expect(errorCard.locator("details").getByText("Модель не завершила разбор", { exact: true })).toBeVisible();
+  await expect(page.getByRole("article", { name: /88/ }).getByText("Диагностика GigaEdge")).toHaveCount(0);
+});
+
 test("capture all sections in light and dark themes on desktop and mobile", async ({ page, request }, testInfo) => {
   const operation = await request.post("/api/commission", { data: { code: "00000000000" } });
   expect(operation.status()).toBe(202);

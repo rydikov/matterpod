@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 from hassil import Intents, recognize_all
 from hassil.intents import TextSlotList
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr
 
 INTENTS_DIR = Path(__file__).with_name("intents")
 POWER_INTENTS = {f"{domain}.turn_{action}" for domain in ("light", "outlet", "switch") for action in ("on", "off")}
@@ -33,8 +33,23 @@ class ProposedAction(BaseModel):
     outcome: str | None = None
 
 
+class GigaEdgeCall(BaseModel):
+    call: JsonValue
+    device_name: str | None = None
+    endpoint_name: str | None = None
+    room: str | None = None
+    decision: str | None = None
+
+
+class GigaEdgeResponse(BaseModel):
+    clause: str | None = None
+    expected_calls: int
+    calls: list[GigaEdgeCall] | None = None
+
+
 class IntentResult(BaseModel):
     _snapshot: object = PrivateAttr(default=None)
+    _gigaedge_responses: list[GigaEdgeResponse] = PrivateAttr(default_factory=list)
     handler: Literal["hassil", "gigaedge"] = "hassil"
     parse_duration_ms: float = 0
     actions: list[ProposedAction] = Field(default_factory=list)

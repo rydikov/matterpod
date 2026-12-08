@@ -34,8 +34,11 @@ class VoiceJournal:
         elif result:
             outcome = "diagnostic"
             code = (intent.code or intent.status) if intent and intent.status != "matched" else None
-        self.entries.append({
+        entry = {
             "id": uuid4().hex, "at": timestamp(), "source": source, "text": result.text if result else None,
             "intent": intent.model_dump() if intent else None, "outcome": outcome, "code": code,
             "mode": execution.mode if execution else None, "channels": channels,
-        })
+        }
+        if intent and intent.handler == "gigaedge":
+            entry["gigaedge_diagnostics"] = [response.model_dump() for response in intent._gigaedge_responses]
+        self.entries.append(entry)
