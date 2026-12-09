@@ -4,6 +4,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DeviceKind = Literal["light", "outlet", "switch", "sensor", "other"]
 PowerKind = Literal["light", "outlet", "switch", "all"]
+LightSettingName = Literal["brightness", "color_temperature"]
+
+
+class LightSetting(BaseModel):
+    value: int | None = None
+    minimum: int
+    maximum: int
 
 
 class Endpoint(BaseModel):
@@ -12,6 +19,8 @@ class Endpoint(BaseModel):
     kind: DeviceKind = "other"
     on_off: bool = False
     power: bool | None = None
+    brightness: LightSetting | None = None
+    color_temperature: LightSetting | None = None
 
 
 class Device(BaseModel):
@@ -51,6 +60,12 @@ class CommissionRequest(BaseModel):
 class PowerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     on: bool
+
+
+class LightSettingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    setting: LightSettingName
+    value: int = Field(ge=1, le=1_000_000)
 
 
 class Operation(BaseModel):

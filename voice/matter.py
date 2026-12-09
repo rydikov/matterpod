@@ -101,8 +101,9 @@ class MatterControl:
         return self.last_sync is not None and time.monotonic() - self.last_sync <= 60
 
     def status(self):
+        devices = self.devices or []
         return {"fresh": self.fresh(), "last_success": self.synced_at, "error": self.last_error,
-                "devices": len(self.devices or [])}
+                "devices": len(devices), "rooms": sorted({device.room for device in devices}, key=str.casefold)}
 
     def restore(self):
         try:

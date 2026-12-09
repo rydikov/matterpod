@@ -346,7 +346,18 @@ main > :is(.demo-banner, .connection-warning) { margin-block-end: var(--space-6)
 .device-room svg, .voice-room svg { margin-top: 2px; }
 .card-controls { border-top: 1px solid var(--border); padding-top: var(--space-3); }
 .endpoint-control { min-height: 34px; }
-.endpoint-control + .endpoint-control { margin-top: var(--space-3); }
+.device-channel + .device-channel { margin-top: var(--space-3); }
+.light-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-3);
+  font-size: 12px;
+}
+.light-control output { color: var(--muted); font-variant-numeric: tabular-nums; }
+.light-control input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent-solid); }
+.light-control .button { min-height: 32px; padding: var(--space-1) var(--space-2); }
 .endpoint-label { align-items: flex-start; flex-direction: column; gap: var(--space-1); overflow-wrap: anywhere; font-size: 12px; font-weight: 750; }
 .power-label, .read-only { color: var(--muted); font-size: 11px; font-weight: 600; }
 .toggle {

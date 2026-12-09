@@ -109,7 +109,7 @@ async def test_offline_keeps_devices_and_refuses_mutations(client):
     service.adapter.connected = False
     await service.changed()
     snapshot = (await client.get("/api/state")).json()
-    assert len(snapshot["devices"]) == 4
+    assert len(snapshot["devices"]) == 5
     assert all(not d["available"] for d in snapshot["devices"])
     assert not snapshot["status"]["connected"]
     assert (await client.post("/api/commission", json={"code": "34970112332"})).status_code == 503
@@ -138,7 +138,34 @@ async def test_interrupted_operation_is_not_replayed(tmp_path):
         operations = await svc.storage.operations()
         assert operations[0].state == "uncertain"
         assert not svc.jobs
-        assert len(await svc.storage.devices()) == 4
+        assert len(await svc.storage.devices()) == 5
+
+
+async def test_demo_light_added_once_to_existing_state(tmp_path):
+    storage = Storage(tmp_path / "demo.sqlite3")
+    await storage.open()
+    await storage.set_setting("demo_nodes", [{"id": "110", "name": "Моя лампа", "available": True}])
+    await storage.close()
+
+    for remove in (False, True):
+        app = make_app(tmp_path)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+                existing, demo = (await client.get("/api/devices")).json()
+                assert existing["name"] == "Моя лампа" and demo["id"] == "111"
+                path = "/api/devices/111/endpoints/1/light"
+                if remove:
+                    assert demo["endpoints"][0]["brightness"]["value"] == 40
+                    await client.delete("/api/devices/111")
+                else:
+                    reply = await client.post(path, json={"setting": "brightness", "value": 40})
+                    assert reply.status_code == 200 and reply.json()["endpoints"][0]["brightness"]["value"] == 40
+                    assert (await client.post(path, json={"setting": "color_temperature", "value": 9999})).status_code == 422
+                    assert (await client.post("/api/devices/110/endpoints/1/light", json={"setting": "brightness", "value": 40})).status_code == 400
+
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        assert [d.name for d in await app.state.service.storage.devices()] == ["Моя лампа"]
 
 
 async def test_two_event_subscribers_receive_updates(client):

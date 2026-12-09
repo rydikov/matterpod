@@ -1,9 +1,14 @@
+export type LightSettingName = "brightness" | "color_temperature";
+export type LightSetting = { value: number | null; minimum: number; maximum: number };
+
 export type Endpoint = {
   id: number;
   name: string;
   kind: "light" | "outlet" | "switch" | "sensor" | "other";
   on_off: boolean;
   power: boolean | null;
+  brightness?: LightSetting | null;
+  color_temperature?: LightSetting | null;
 };
 export type Device = {
   id: string;

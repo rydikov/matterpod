@@ -46,6 +46,8 @@ import {
   api,
   type Device,
   type Endpoint,
+  type LightSetting,
+  type LightSettingName,
   type Operation,
   type State,
 } from "./api";
@@ -156,20 +158,44 @@ function Modal({
   );
 }
 
+type ChannelCommand = { on: boolean } | { setting: LightSettingName; value: number };
+
+function LightControl({ label, unit, setting, disabled, onApply }: {
+  label: string; unit: string; setting: LightSetting; disabled: boolean;
+  onApply: (value: number) => Promise<boolean>;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState<number | null>(null);
+  const value = draft ?? setting.value;
+  const selected = Math.max(setting.minimum, Math.min(setting.maximum, value ?? setting.minimum));
+
+  return <form className="light-control" onSubmit={async event => {
+    event.preventDefault();
+    if (!disabled && draft !== null && selected !== setting.value && await onApply(selected)) setDraft(null);
+  }}>
+    <label htmlFor={id}>{label}</label>
+    <output htmlFor={id}>{value === null ? "—" : `${selected} ${unit}`}</output>
+    <input id={id} type="range" min={setting.minimum} max={setting.maximum} value={selected}
+      disabled={disabled} onChange={event => setDraft(event.currentTarget.valueAsNumber)} />
+    <button className="button secondary" type="submit" aria-label={`Применить: ${label}`}
+      disabled={disabled || draft === null || selected === setting.value}>Применить</button>
+  </form>;
+}
+
 function DeviceCard({
   device,
   canControl,
   busy,
-  onPower,
+  onControl,
   onEdit,
 }: {
   device: Device;
   canControl: boolean;
   busy: Record<string, boolean>;
-  onPower: (d: Device, ep: Endpoint) => void;
+  onControl: (d: Device, ep: Endpoint, command: ChannelCommand) => Promise<boolean>;
   onEdit: () => void;
 }) {
-  const controls = device.endpoints.filter((ep) => ep.on_off);
+  const controls = device.endpoints.filter((ep) => ep.on_off || ep.brightness || ep.color_temperature);
   const primary = controls[0] ?? device.endpoints[0];
   const kind = primary?.kind || "other";
   return (
@@ -199,31 +225,27 @@ function DeviceCard({
       <div className="card-controls">
         {controls.map((ep) => {
           const powerState = ep.power === null ? "Неизвестно" : ep.power ? "Включено" : "Выключено";
+          const pending = busy[`${device.id}/${ep.id}`];
+          const disabled = !canControl || !device.available || pending;
           return (
-            <div className="endpoint-control" key={ep.id}>
-              <div className="endpoint-label">
-                <span>{ep.name}</span>
-                {device.available && <span className="power-label">{powerState}</span>}
+            <div className="device-channel" key={ep.id}>
+              <div className="endpoint-control">
+                <div className="endpoint-label">
+                  <span>{ep.name}</span>
+                  {ep.on_off && device.available && <span className="power-label">{powerState}</span>}
+                </div>
+                {ep.on_off && (
+                  <button type="button" role="switch" aria-checked={ep.power === true}
+                    aria-label={`${device.name}: ${ep.name}`} className={`toggle ${ep.power ? "active" : ""}`}
+                    disabled={disabled} onClick={() => void onControl(device, ep, { on: !ep.power })}>
+                    <span>{pending && <LoaderCircle size={13} className="spin" />}</span>
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={ep.power === true}
-                aria-label={`${device.name}: ${ep.name}`}
-                className={`toggle ${ep.power ? "active" : ""}`}
-                disabled={
-                  !canControl ||
-                  !device.available ||
-                  busy[`${device.id}/${ep.id}`]
-                }
-                onClick={() => onPower(device, ep)}
-              >
-                <span>
-                  {busy[`${device.id}/${ep.id}`] ? (
-                    <LoaderCircle size={13} className="spin" />
-                  ) : null}
-                </span>
-              </button>
+              {ep.brightness && <LightControl label="Яркость" unit="%" setting={ep.brightness} disabled={disabled}
+                onApply={value => onControl(device, ep, { setting: "brightness", value })} />}
+              {ep.color_temperature && <LightControl label="Цветовая температура" unit="К" setting={ep.color_temperature} disabled={disabled}
+                onApply={value => onControl(device, ep, { setting: "color_temperature", value })} />}
             </div>
           );
         })}
@@ -780,15 +802,16 @@ function App() {
     setSidebarCollapsed(next);
     try { localStorage.setItem("matterpod-sidebar-collapsed", String(next)); } catch {}
   }
-  async function power(device: Device, ep: Endpoint) {
+  async function controlChannel(device: Device, ep: Endpoint, command: ChannelCommand) {
     const key = `${device.id}/${ep.id}`;
     setBusy((v) => ({ ...v, [key]: true }));
     try {
-      await api(`/devices/${device.id}/endpoints/${ep.id}/power`, "POST", {
-        on: !ep.power,
-      });
+      const path = "on" in command ? "power" : "light";
+      await api(`/devices/${device.id}/endpoints/${ep.id}/${path}`, "POST", command);
+      return true;
     } catch (e) {
       notify(message(e), true);
+      return false;
     } finally {
       setBusy((v) => ({ ...v, [key]: false }));
     }
@@ -1019,7 +1042,7 @@ function App() {
                         device={device}
                         canControl={connected}
                         busy={busy}
-                        onPower={power}
+                        onControl={controlChannel}
                         onEdit={() => setEditId(device.id)}
                       />
                     ))}

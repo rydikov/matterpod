@@ -25,7 +25,9 @@ async def test_real_python_client_over_websocket(tmp_path):
         "attributes": {
             "0/29/0": [{"deviceType": 22, "revision": 1}], "0/29/1": [40],
             "0/40/1": "Test vendor", "0/40/3": "Test light",
-            "3/29/0": [{"deviceType": 256, "revision": 1}], "3/29/1": [6], "3/6/0": False,
+            "3/29/0": [{"deviceType": 0x10C, "revision": 1}], "3/29/1": [6, 8, 768], "3/6/0": False,
+            "3/8/0": 127, "3/8/2": 1, "3/8/3": 254,
+            "3/768/7": 250, "3/768/16395": 200, "3/768/16396": 500,
         },
     }
     sockets = []
@@ -58,11 +60,25 @@ async def test_real_python_client_over_websocket(tmp_path):
                 await ws.send_json({"event": "node_added", "data": node})
                 result = node
             elif name == "device_command":
-                assert args["endpoint_id"] == 3 and args["cluster_id"] == 6
-                node["attributes"]["3/6/0"] = args["command_name"].lower() == "on"
-                await ws.send_json({"event": "attribute_updated", "data": [node["node_id"], "3/6/0", node["attributes"]["3/6/0"]]})
+                assert args["endpoint_id"] == 3
+                if args["cluster_id"] == 8:
+                    path = "3/8/0"
+                    assert args["command_name"] == "MoveToLevel"
+                    assert args["payload"] == {"level": 191, "transitionTime": 0, "optionsMask": 1, "optionsOverride": 1}
+                    value = 191
+                elif args["cluster_id"] == 768:
+                    path = "3/768/7"
+                    assert args["command_name"] == "MoveToColorTemperature"
+                    assert args["payload"] == {"colorTemperatureMireds": 400, "transitionTime": 0, "optionsMask": 1, "optionsOverride": 1}
+                    value = 400
+                else:
+                    assert args["cluster_id"] == 6
+                    path, value = "3/6/0", args["command_name"].lower() == "on"
+                node["attributes"][path] = value
+                await ws.send_json({"event": "attribute_updated", "data": [node["node_id"], path, value]})
             elif name == "read_attribute":
-                result = {"3/6/0": node["attributes"]["3/6/0"]}
+                path = args["attribute_path"]
+                result = {path: node["attributes"][path]}
             elif name == "remove_node":
                 nodes.clear()
                 await ws.send_json({"event": "node_removed", "data": node["node_id"]})
@@ -92,6 +108,14 @@ async def test_real_python_client_over_websocket(tmp_path):
                 assert snapshot["operations"][0]["state"] == "succeeded"
                 assert snapshot["devices"][0]["id"] == str(node["node_id"])
                 path = f'/api/devices/{node["node_id"]}'
+                channel = snapshot["devices"][0]["endpoints"][0]
+                assert channel["kind"] == "light" and channel["brightness"]["value"] == 50
+                assert channel["color_temperature"] == {"value": 4000, "minimum": 2000, "maximum": 5000}
+                for setting, value in (("brightness", 75), ("color_temperature", 2500)):
+                    changed = await client.post(path + "/endpoints/3/light", json={"setting": setting, "value": value})
+                    assert changed.status_code == 200, changed.text
+                    channel = changed.json()["endpoints"][0]
+                    assert channel[setting]["value"] == value and channel["power"] is False
                 response = await client.post(path + "/endpoints/3/power", json={"on": True})
                 assert response.status_code == 200, response.text
                 assert response.json()["endpoints"][0]["power"] is True

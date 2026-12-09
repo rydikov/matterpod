@@ -19,7 +19,7 @@ from starlette.types import Scope
 
 from .adapters import DemoAdapter, RealMatterAdapter
 from .mcp_api import create_mcp_server, transport_security
-from .models import AdapterError, CommissionRequest, DeviceEdit, Operation, PowerRequest
+from .models import AdapterError, CommissionRequest, DeviceEdit, LightSettingRequest, Operation, PowerRequest
 from .storage import Storage
 from .service import Service
 
@@ -108,6 +108,8 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
         # Do not echo invalid inputs (including pairing codes) into responses or logs.
+        if getattr(request.scope.get("route"), "name", None) == "set_light_setting":
+            return JSONResponse({"detail": "Укажите параметр света и его значение целым числом."}, status_code=422)
         return JSONResponse({"detail": "Проверьте введённые данные. Matter-код: 11 или 21 цифра либо строка MT:…. Название и комната не должны быть пустыми."}, status_code=422)
 
     def service() -> Service:
@@ -149,6 +151,10 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     @app.post("/api/devices/{node_id}/endpoints/{endpoint}/power")
     async def power(node_id: str, endpoint: int, command: PowerRequest):
         return await service().set_device_power(node_id, endpoint, command.on)
+
+    @app.post("/api/devices/{node_id}/endpoints/{endpoint}/light")
+    async def set_light_setting(node_id: str, endpoint: int, command: LightSettingRequest):
+        return await service().set_light_setting(node_id, endpoint, command.setting, command.value)
 
     @app.delete("/api/devices/{node_id}")
     async def remove(node_id: str):

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 from .adapters import MatterAdapter
 from .models import (
@@ -10,6 +11,7 @@ from .models import (
     ControlErrorInfo,
     Device,
     Endpoint,
+    LightSettingName,
     Operation,
     PowerKind,
     RoomPowerResult,
@@ -64,6 +66,25 @@ class Service:
             )
 
     async def set_device_power(self, node_id: str, endpoint: int, on: bool) -> Device:
+        async def apply(target: Endpoint | None):
+            if target is None or not target.on_off:
+                raise AdapterError("Этот канал не поддерживает включение и выключение.", 400, "unsupported_endpoint")
+            await self.adapter.power(node_id, endpoint, on)
+
+        return await self._control_channel(node_id, endpoint, apply)
+
+    async def set_light_setting(self, node_id: str, endpoint: int, setting: LightSettingName, value: int) -> Device:
+        async def apply(target: Endpoint | None):
+            supported = getattr(target, setting) if target is not None else None
+            if supported is None:
+                raise AdapterError("Этот канал не поддерживает такую регулировку света.", 400, "unsupported_endpoint")
+            if not supported.minimum <= value <= supported.maximum:
+                raise AdapterError(f"Укажите значение от {supported.minimum} до {supported.maximum}.", 422, "setting_out_of_range")
+            await self.adapter.set_light_setting(node_id, endpoint, setting, value)
+
+        return await self._control_channel(node_id, endpoint, apply)
+
+    async def _control_channel(self, node_id: str, endpoint: int, apply: Callable[[Endpoint | None], Awaitable[None]]) -> Device:
         self.require_connection()
         # Serialize commands for one channel, including commands from the web UI.
         channel_lock = self._power_locks.setdefault((node_id, endpoint), asyncio.Lock())
@@ -76,13 +97,8 @@ class Service:
                     409, "device_unavailable",
                 )
             target = next((ep for ep in device.endpoints if ep.id == endpoint), None)
-            if target is None or not target.on_off:
-                raise AdapterError(
-                    "Этот канал не поддерживает включение и выключение.",
-                    400, "unsupported_endpoint",
-                )
             try:
-                await asyncio.wait_for(self.adapter.power(node_id, endpoint, on), POWER_TIMEOUT_SECONDS)
+                await asyncio.wait_for(apply(target), POWER_TIMEOUT_SECONDS)
             except AdapterError:
                 raise
             except TimeoutError:

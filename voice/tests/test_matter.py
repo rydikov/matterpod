@@ -41,6 +41,7 @@ async def catalog(tmp_path):
 async def test_catalog_updates_and_restart(catalog):
     control, devices = catalog
     first = control.recognizer
+    assert control.status()["rooms"] == ["Кухня"]
     devices[0]["endpoints"][0]["power"] = True
     devices[0]["available"] = False
     assert await control.refresh()
@@ -55,6 +56,7 @@ async def test_catalog_updates_and_restart(catalog):
     try:
         restored.restore()
         assert restored.status()["devices"] == 1 and not restored.status()["fresh"]
+        assert restored.status()["rooms"] == ["Гостиная"]
         restored.http.get = AsyncMock(side_effect=httpx2.ConnectError("unavailable"))
         restored.call = AsyncMock()
         assert restored.recognize("включи фонарь").status == "matched"
@@ -62,8 +64,12 @@ async def test_catalog_updates_and_restart(catalog):
         restored.call.assert_not_awaited()
     finally:
         await restored.close()
+    devices.extend([device("2", room="Кабинет"), device("3", room="Гостиная")])
+    assert await control.refresh()
+    assert control.status()["rooms"] == ["Гостиная", "Кабинет"]
     devices.clear()
     assert await control.refresh()
+    assert control.status()["rooms"] == []
     assert control.status()["devices"] == 0 and control.recognize("включи фонарь").status == "unknown"
 
 

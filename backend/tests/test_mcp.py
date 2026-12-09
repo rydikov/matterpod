@@ -177,7 +177,7 @@ async def test_room_partial_failure_preserves_outlets_and_publishes_sse(running)
                 async for line in lines:
                     if line.startswith("data: "):
                         return json.loads(line[6:])
-            assert len((await next_state())["devices"]) == 6
+            assert len((await next_state())["devices"]) == 7
             result = await client.call_tool("set_room_power", {"room": "Гостиная", "kind": "light", "on": False})
             assert result.is_error
             data = result.structured_content["data"]

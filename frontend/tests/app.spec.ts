@@ -1,5 +1,26 @@
 import { expect, test } from "@playwright/test";
 
+test("demo temperature light supports both controls and remembers values", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/devices");
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Северное сияние" }) });
+  const brightness = card.getByRole("slider", { name: "Яркость" });
+  const temperature = card.getByRole("slider", { name: "Цветовая температура" });
+  await expect(brightness).toHaveValue("65");
+  await expect(temperature).toHaveValue("3000");
+  await brightness.press("End");
+  await card.getByRole("button", { name: "Применить: Яркость" }).click();
+  await expect(temperature).toBeEnabled();
+  await temperature.press("End");
+  await card.getByRole("button", { name: "Применить: Цветовая температура" }).click();
+  await expect(brightness).toBeEnabled();
+  await page.reload();
+  await expect(brightness).toHaveValue("100");
+  await expect(temperature).toHaveValue("6500");
+  await expect(card.getByRole("switch")).not.toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
 test("desktop: commissioning, editing, two-browser sync and removal", async ({
   page,
   context,
@@ -159,7 +180,8 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   const entries: object[] = [];
   const sample = {
     status: { ready: true, models_ready: true, audio_source: "none", state: "IDLE", http_state: "IDLE",
-      http_busy: false, catalog: { fresh: true, devices: 4 }, gigaedge: { ready: true, error: null }, error: null },
+      http_busy: false, catalog: { fresh: true, devices: 4, rooms: ["Гостиная", "Кабинет", "Кухня", "Спальня"] },
+      gigaedge: { ready: true, error: null }, error: null },
     wake_word: { enabled: true, model: "Алиса" }, last_activation: null, entries,
   };
   let offline = false;
@@ -167,6 +189,7 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
     ? route.fulfill({ status: 503, body: "{}" }) : route.fulfill({ json: sample }));
   await page.goto("/");
   await expect(page).toHaveURL(/\/voice$/);
+  await expect(page.getByText("Комнаты: Гостиная, Кабинет, Кухня, Спальня", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Голос", exact: true })).toBeVisible();
   await expect(page.getByText(/Команд пока нет/)).toBeVisible();
   await expect(page.getByText("Микрофон отключён · доступны тесты WAV")).toBeVisible();

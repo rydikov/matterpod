@@ -37,7 +37,7 @@ type Overview = {
   status: {
     gigaedge?: { ready: boolean; error: string | null };
     ready: boolean; models_ready: boolean; audio_source: string; state: string; http_state: string; http_busy: boolean; background_finished: boolean;
-    error: string | null; catalog: { enabled?: boolean; fresh?: boolean; last_success?: string; devices?: number; error?: string };
+    error: string | null; catalog: { enabled?: boolean; fresh?: boolean; last_success?: string; devices?: number; rooms?: string[]; error?: string };
   };
   wake_word: { enabled: boolean; model: string };
   last_activation: { at: string; source: string } | null;
@@ -382,6 +382,7 @@ export default function VoiceView() {
       <section><h2><Database size={17} aria-hidden="true" /> Каталог Matter</h2>
         <strong>{catalog.enabled === false ? "Отключён" : catalog.fresh ? "Синхронизирован" : catalog.last_success ? "Данные устарели" : "Ожидание синхронизации"}</strong>
         {catalog.devices != null && <p>Устройств: {catalog.devices}</p>}
+        {!!catalog.rooms?.length && <p>Комнаты: {catalog.rooms.join(", ")}</p>}
         {catalog.last_success && <p>Обновлён {time(catalog.last_success)}</p>}
         {catalog.error && <p>Ошибка: {reason(catalog.error)}</p>}
       </section>
