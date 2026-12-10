@@ -53,6 +53,10 @@ def named(label, text):
                                for i in range(len(tokens) - len(stems) + 1))
 
 
+def named_room(room, text, vocabulary):
+    return any(named(label, text) for label in (room, *vocabulary["rooms"].get(room.casefold(), [])))
+
+
 def decode_power_call(call, mapping):
     if not isinstance(call, dict) or call.get("name") != "set_device_parameter":
         return None, None, "unsupported"
@@ -68,35 +72,50 @@ def decode_power_call(call, mapping):
     return target, on, None
 
 
-def checked_call(call, mapping, clause, vocabulary, history):
+def checked_call(call, mapping, clause, vocabulary, history, *, structured):
     target, on, error = decode_power_call(call, mapping)
     if error:
         return ProposedAction(code=error)
+    verb, _, target_text = clause.partition(" ")
+    power = POWER_VERBS.get(verb.casefold())
+    if power is not None and on != power:
+        return ProposedAction(code="target_mismatch")
+    target_name, *location = re.split(r"\s+(?=(?:в|во|на)\s+)", target_text if power is not None else clause,
+                                      maxsplit=1, flags=re.I)
+    tokens = words(target_name)
+    there = "там" in tokens
+    object_words = [w for w in tokens if w not in {"там", "пожалуйста"}]
+    pronouns = {"его", "ее", "этот", "эту"}
+    previous = history[-1] if history else {}
+    pending = previous.get("pending", [])
+    ordinal = re.search(r"\b(перв|втор|трет)\w*", " ".join(object_words)) if pending else None
+    bare_reference = len(object_words) == 1 and (object_words[0] in pronouns or ordinal is not None)
+
     peers = list(mapping.values())
-    rooms = {t.room for t in peers if any(named(alias, clause) for alias in
-             [t.room, *vocabulary["rooms"].get(t.room.casefold(), [])])}
-    if rooms:
-        peers = [t for t in peers if t.room in rooms]
+    if there:
+        peers = [t for t in peers if t.room in previous.get("rooms", [])]
+    room_matches = [t for t in peers if named_room(t.room, clause, vocabulary)]
+    peers = room_matches or peers
     named_devices = [t for t in peers if named(t.device_name, clause)]
     if named_devices:
         peers = named_devices
-    else:
-        peers = [t for t in peers if t.domain == target.domain]
     channels = [t for t in peers if named(t.endpoint_name, clause)]
     peers = channels or peers
-    if history and not rooms and not named_devices and not channels:
-        last = history[-1]
-        pending = last.get("pending", [])
-        choice = re.search(r"\b(перв|втор|трет)\w*", clause.casefold())
-        if choice and pending:
-            index = ["перв", "втор", "трет"].index(choice.group(1))
-            if index >= len(pending):
-                return ProposedAction(code="target_mismatch")
-            peers = [t for t in peers if (t.device, t.endpoint_id) == pending[index]]
-        elif re.search(r"\b(его|её|ее|этот|эту|там)\b", clause.casefold()):
-            previous = pending or last["targets"]
-            peers = [t for t in peers if (t.device, t.endpoint_id) in previous]
-
+    has_reference = ordinal is not None or not pronouns.isdisjoint(object_words)
+    object_reference = bare_reference or (bool(previous) and not (named_devices or channels) and has_reference)
+    if object_reference:
+        references = pending or previous.get("targets", [])
+        if ordinal:
+            index = ["перв", "втор", "трет"].index(ordinal[1])
+            references = pending[index:index + 1]
+        peers = [t for t in peers if (t.device, t.endpoint_id) in references]
+    elif not (named_devices or there):
+        peers = [t for t in peers if t.domain == target.domain]
+    if power is not None and (structured or object_reference or there):
+        if not bare_reference:
+            peers = [t for t in peers if any(named(label, target_name) for label in t.aliases)]
+        if location:
+            peers = [t for t in peers if named_room(t.room, location[0], vocabulary)]
     if target not in peers:
         return ProposedAction(code="target_mismatch")
     if len(peers) > 1:
@@ -113,6 +132,7 @@ class IntentRouter:
         if key is None:
             return
         summary, targets, pending = [], [], []
+        rooms = set()
         for candidate in intent.candidates:
             pending.append((candidate.device, candidate.endpoint_id))
             summary.append(f"Вариант {len(pending)}: {candidate.device_name or candidate.device}, "
@@ -130,10 +150,14 @@ class IntentRouter:
                 summary.append(f"{description} {cmd.device_name or ''} {cmd.endpoint_name or ''} {cmd.room}: {outcome}")
                 if state in {"diagnostic", "confirmed"}:
                     targets.append((cmd.device, cmd.endpoint_id))
+                    rooms.add(cmd.room)
             elif action.code:
                 summary.append(action.code)
         entries = self.sessions.setdefault(key, deque(maxlen=5))
-        entries.append(dict(text=clean(text), result=clean("; ".join(summary) or intent.status), targets=targets, pending=pending))
+        if pending:
+            rooms = {candidate.room for candidate in intent.candidates}
+        entries.append(dict(text=clean(text), result=clean("; ".join(summary) or intent.status),
+                            targets=targets, pending=pending, rooms=sorted(rooms)))
         self.sessions.move_to_end(key)
         if len(self.sessions) > 128:
             self.sessions.popitem(last=False)
@@ -266,30 +290,8 @@ class IntentRouter:
                 proposal.decision = "target_mismatch"
 
     def _decide(self, proposal, part, mapping, history, *, structured=False):
-        action = checked_call(proposal.call, mapping, part.text, self.matter.vocabulary, history)
+        action = checked_call(proposal.call, mapping, part.text, self.matter.vocabulary, history, structured=structured)
         if action.command and not part.needs_model:
             action = ProposedAction(code=part.result.code or "target_mismatch")
-        elif action.command or action.candidates:
-            verb = POWER_VERBS.get(part.text.partition(" ")[0].casefold())
-            cmd = action.command or action.candidates[0]
-            if verb is not None and cmd.intent.endswith("_on") != verb:
-                action = ProposedAction(code="target_mismatch")
-            elif structured and verb is not None and not self._matches_power_target(action, part):
-                action = ProposedAction(code="target_mismatch")
         proposal.decision = action.code or "accepted"
         return action
-
-    def _matches_power_target(self, action, part):
-        target = part.text.partition(" ")[2]
-        vocabulary = self.matter.vocabulary
-        commands = [action.command] if action.command else action.candidates
-        location = re.search(r"\s+(?:в|во|на)\s+(.+)$", target, flags=re.I)
-        target_name = target[:location.start()] if location else target
-        for cmd in commands:
-            domain = cmd.intent.partition(".")[0]
-            names = [cmd.device_name, cmd.endpoint_name, *vocabulary["domains"].get(domain, [])]
-            rooms = [cmd.room, f"в комнате {cmd.room}", *vocabulary["rooms"].get(cmd.room.casefold(), [])]
-            if any(named(label, target_name) for label in names if label):
-                if not location or any(named(room, location[0]) for room in rooms):
-                    return True
-        return False

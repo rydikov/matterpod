@@ -42,6 +42,58 @@ async def test_hassil_first(setup):
     model.generate.assert_not_awaited()
 
 
+@pytest.mark.parametrize("text", [
+    "Если станет темно, включи весь свет",
+    "Пока горит торшер, выключи весь свет",
+    "Пока что-то горит, выключи весь свет",
+    "Пока что включи торшер, если станет темно",
+])
+async def test_conditional_command_is_not_executed(setup, text):
+    router, control, _, model = setup
+    result = transcript(text)
+    result.intent_result = await router.parse(result.text)
+    outcome = await control.execute(result)
+    assert (outcome.status, outcome.code) == ("skipped", "unsupported")
+    model.generate.assert_not_awaited()
+    control.call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("text", [
+    "Пока что включи торшер и выключи бра",
+    "Включи пока что торшер и пока что выключи бра",
+])
+async def test_for_now_in_power_chain(setup, text):
+    router, control, devices, model = setup
+    devices.append(device("98", name="Бра"))
+    await control.refresh()
+    result = transcript(text)
+    result.intent_result = await router.parse(text)
+    assert (await control.execute(result)).status == "confirmed"
+    assert control.call.await_args_list == [
+        mock_call("set_device_power", {"device_id": "99", "endpoint_id": 7, "on": True}),
+        mock_call("set_device_power", {"device_id": "98", "endpoint_id": 7, "on": False}),
+    ]
+    model.generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("separator,expected_devices", [
+    (" и ", ["95", "98"]),
+    (", ", ["96", "97", "98"]),
+])
+async def test_full_device_name_inside_chain(setup, separator, expected_devices):
+    router, control, devices, model = setup
+    devices.extend([
+        device("95", "Спальня", "Ночник и бра"), device("96", "Спальня", "Ночник"),
+        device("97", "Спальня", "Бра"), device("98", "Спальня", "Торшер у стола"),
+    ])
+    await control.refresh()
+    result = transcript(f"Выключи ночник{separator}бра, затем включи торшер у стола")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "confirmed"
+    assert [args.args[1]["device_id"] for args in control.call.await_args_list] == expected_devices
+    model.generate.assert_not_awaited()
+
+
 async def test_compound_actions_and_partial_ambiguity(setup):
     router, control, devices, model = setup
     result = transcript("Погаси люстру на кухне и включи торшер в гостиной")
@@ -148,6 +200,20 @@ async def test_verified_light_group_survives_unavailable_model(setup):
     model.generate.assert_not_awaited()
 
 
+async def test_verified_light_group_in_one_room(setup):
+    router, control, devices, model = setup
+    devices.extend([device("97", room="Спальня"), device("98", room="Спальня")])
+    await control.refresh()
+    model.generate.return_value = [call(1, False), call(2, False)]
+    result = transcript("Выключи вообще весь свет в спальне")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "confirmed"
+    assert [args.args[1]["device_id"] for args in control.call.await_args_list] == ["97", "98"]
+    response, = result.intent_result._gigaedge_responses
+    assert response.expected_calls == 2
+    assert [proposal.decision for proposal in response.calls] == ["accepted", "accepted"]
+
+
 async def test_model_validates_each_proposal_for_one_device(setup):
     router, control, devices, model = setup
     model.generate.return_value = [call(0, False), call(1, True), call(12, False)]
@@ -186,6 +252,73 @@ async def test_context_window_isolation(setup):
     for other in (None, ("http_wav", False, "one"), ("http_wav", True, "two"), ("microphone", True, None)):
         await router.parse("сделай там потемнее", other)
         assert not model.generate.await_args.args[2]
+
+
+@pytest.mark.parametrize("target_text,model_index,expected_status,expected_devices", [
+    ("его", 1, "confirmed", ["99", "98"]),
+    ("его", 0, "partial_failure", ["98"]),
+    ("его в гостиной", 1, "confirmed", ["99", "98"]),
+    ("его в гараже", 1, "partial_failure", ["98"]),
+])
+async def test_history_reference_inside_power_chain(setup, target_text, model_index, expected_status, expected_devices):
+    router, control, devices, model = setup
+    devices.append(device("98", room="Кухня", name="Розетка", kind="outlet"))
+    await control.refresh()
+    key = ("http_wav", True, "one")
+    prior = await router.parse("выключи торшер", key)
+    router.remember(key, "выключи торшер", prior)
+    light_on = call(model_index, True)
+    model.generate.side_effect = [[light_on, call(0, False, "socket")], [light_on]]
+    result = transcript(f"Включи {target_text} и выключи розетку на кухне")
+    result.intent_result = await router.parse(result.text, key)
+    assert (await control.execute(result)).status == expected_status
+    assert [args.args[1]["device_id"] for args in control.call.await_args_list] == expected_devices
+
+
+@pytest.mark.parametrize("heater_room,proposal,expected_device", [
+    (None, call(1, True), None),
+    ("Гостиная", call(1, True, "socket"), "999"),
+    ("Кабинет", call(1, True, "socket"), None),
+])
+@pytest.mark.parametrize("chain", [True, False])
+async def test_there_resolves_room_for_named_device(setup, heater_room, proposal, expected_device, chain):
+    router, control, devices, model = setup
+    devices.append(device("98", "Кухня", "Розетка", kind="outlet"))
+    if heater_room:
+        devices.append(device("999", heater_room, "Обогреватель", kind="outlet"))
+    await control.refresh()
+    key = ("http_wav", True, "one")
+    prior = "выключи торшер"
+    router.remember(key, prior, await router.parse(prior, key))
+    text = "Включи там обогреватель"
+    if chain:
+        text += " и выключи розетку на кухне"
+        model.generate.side_effect = [[proposal, call(0, False, "socket")], [proposal]]
+    else:
+        model.generate.return_value = [proposal]
+    result = transcript(text)
+    result.intent_result = await router.parse(text, key)
+    await control.execute(result)
+    assert result.intent_result.actions[0].code == (None if expected_device else "target_mismatch")
+    expected = [expected_device] if expected_device else []
+    assert [args.args[1]["device_id"] for args in control.call.await_args_list] == expected + (["98"] if chain else [])
+
+
+async def test_pronoun_after_mixed_group_leaves_all_candidates(setup):
+    router, control, devices, model = setup
+    devices.append(device("98", name="Розетка", kind="outlet"))
+    await control.refresh()
+    key = ("http_wav", True, "one")
+    prior = "выключи всё"
+    router.remember(key, prior, await router.parse(prior, key))
+    model.generate.return_value = [call(0, True, "socket"), call(1, False)]
+    result = transcript("Включи его и выключи торшер")
+    result.intent_result = await router.parse(result.text, key)
+    assert (await control.execute(result)).status == "partial_failure"
+    unresolved, _ = result.intent_result.actions
+    assert unresolved.code == "ambiguous"
+    assert {cmd.device for cmd in unresolved.candidates} == {row["id"] for row in devices}
+    control.call.assert_awaited_once_with("set_device_power", {"device_id": "99", "endpoint_id": 7, "on": False})
 
 
 async def test_native_timeout_preserves_hassil(tmp_path, monkeypatch, setup):

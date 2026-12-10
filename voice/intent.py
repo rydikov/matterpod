@@ -27,12 +27,13 @@ POWER_VERBS = {
     "включи": True, "включить": True, "зажги": True,
     "выключи": False, "выключить": False, "погаси": False,
 }
-COMMAND_START = re.compile(
-    r"^(?:не\s+)?(?:"
+COMMAND_VERB = (
+    r"(?:не\s+)?(?:"
     + "|".join(POWER_VERBS)
-    + r"|открой|закрой|приоткрой|раздвинь|зад[её]рни|поставь|установи|выставь|задай|сделай|переключи)\b",
-    re.I,
+    + r"|открой|закрой|приоткрой|раздвинь|зад[её]рни|поставь|установи|выставь|задай|сделай|переключи)\b"
 )
+COMMAND_START = re.compile("^" + COMMAND_VERB, re.I)
+FOR_NOW = re.compile(rf"\bпока\s+что\s+({COMMAND_VERB})|\b({COMMAND_VERB})\s+пока\s+что\b(?![-‑])", re.I)
 SEPARATOR = re.compile(
     r"(\s*;\s*|\s*\.\s+(?=\w)|(?:\s*,\s*|\s+)(?:(?:и|а)\s+)?(?:затем|потом)\s+"
     r"|(?:\s*,\s*|\s+)и\s+|\s*,\s*)",
@@ -40,7 +41,8 @@ SEPARATOR = re.compile(
 )
 LIGHT_ROOM = re.compile(r"^(?:весь свет|свет|освещение)\s+(.+)$", re.I)
 ROOM_START = re.compile(r"^(в|во|на)\s+", re.I)
-QUALIFIER = re.compile(r"\b(?:кроме|за исключением|если|когда|пока|но не|или)\b", re.I)
+CONDITION = re.compile(r"\b(?:если|когда|пока|как только|при условии)\b", re.I)
+QUALIFIER = re.compile(r"\b(?:кроме|за исключением|но не|или)\b", re.I)
 NEGATED_POWER = re.compile(r"^не\s+(?:включ\w*|выключ\w*|заж\w*|погас\w*|гаси)\b", re.I)
 GROUP_MODIFIERS = re.compile(r"\b(?:вообще|просто|прямо)\b", re.I)
 
@@ -196,6 +198,13 @@ class IntentRecognizer:
         result = self._recognize(text)
         if result.status != "unknown" or result.code:
             return result, []
+        text, substitutions = FOR_NOW.subn(r"\1\2", text)
+        if CONDITION.search(text):
+            return IntentResult(status="unsupported"), []
+        if substitutions:
+            result = self._recognize(text)
+            if result.status != "unknown" or result.code:
+                return result, []
 
         chunks = SEPARATOR.split(re.sub(r"\bпожалуйста\b", "", text, flags=re.I))
         groups: list[list[str]] = []
@@ -207,7 +216,8 @@ class IntentRecognizer:
             if not groups or COMMAND_START.match(phrase) or separator in {";", "."} or separator.endswith(("затем", "потом")):
                 groups.append([phrase])
             else:
-                groups[-1].append(phrase)
+                # A device name can contain "и". Keep the original delimiter for exact matching.
+                groups[-1].extend((chunks[index - 1], phrase))
         if not groups or sum(map(len, groups)) < 2:
             phrase = groups[0][0] if groups else normalize_text(text)
             if NEGATED_POWER.match(phrase) or (COMMAND_START.match(phrase) and QUALIFIER.search(phrase)):
@@ -229,19 +239,20 @@ class IntentRecognizer:
                 scope = self._recognize(shortened, groups_only=True)
                 if scope.status == "matched":
                     return CommandPart(text, result, group_plan=scope)
-                if scope.code:
+                if scope.status != "unknown" or scope.code:
                     return CommandPart(text, scope)
         return CommandPart(text, result)
 
     def _group_parts(self, group: list[str]) -> list[CommandPart]:
-        first, *rest = group
-        joined = " и ".join(group)
+        first, *rest = group[::2]
+        joined = normalize_text("".join(group))
         if QUALIFIER.search(joined) or NEGATED_POWER.match(joined):
             return [CommandPart(joined, IntentResult(status="unsupported"))]
+        result = self._recognize(joined, expand_room=True)
         verb, _, target = first.partition(" ")
         on = POWER_VERBS.get(verb.casefold())
-        if not rest or on is None:
-            return [self._part(joined, self._recognize(joined, expand_room=True))]
+        if result.status != "unknown" or result.code or not rest or on is None:
+            return [self._part(joined, result)]
 
         room = LIGHT_ROOM.fullmatch(target)
         parts = []
@@ -311,12 +322,15 @@ class IntentRecognizer:
                 name = match.intent.name
                 if name in GROUP_DOMAINS:
                     return self._power_group(name.endswith("_on"), GROUP_DOMAINS[name])
-                if groups_only:
+                if groups_only and name not in ROOM_INTENTS:
                     continue
                 domain = name.partition(".")[0]
                 slots = {key: entity.value for key, entity in match.entities.items()}
                 alias = slots.pop("alias", None)
                 room = slots.pop("room", None)
+                if name in ROOM_INTENTS and (groups_only or expand_room):
+                    commands[(name, None, None, room, ())] = Command(intent=name, device=None, room=room, parameters={})
+                    continue
                 if self.live and name not in POWER_INTENTS | ROOM_INTENTS:
                     unsupported = True
                     continue
@@ -336,7 +350,7 @@ class IntentRecognizer:
         candidates = list(commands.values())
         if len(candidates) == 1:
             cmd = candidates[0]
-            if expand_room and cmd.intent in ROOM_INTENTS:
+            if (groups_only or expand_room) and cmd.intent in ROOM_INTENTS:
                 return self._power_group(cmd.intent.endswith("_on"), {"light"}, {cmd.room})
             return intent_from_actions([ProposedAction(command=cmd)])
         if candidates:
