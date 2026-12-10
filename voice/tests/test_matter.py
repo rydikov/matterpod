@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import httpx
 import httpx2
@@ -11,6 +11,7 @@ from voice.audio import WavAudioSource
 from voice.config import MatterConfig
 from voice.contracts import AudioFrame, ExecutionResult, RecognitionResult, VoiceError
 from voice.matter import MatterControl
+from voice.router import IntentRouter
 from .conftest import signal, wav_bytes
 
 
@@ -156,6 +157,102 @@ async def test_audio_execution_requires_own_wake(config, components, catalog, mo
         response = await upload(path, wake, speech, pause)
         assert response.status_code == 409 and response.json()["error"]["code"] == "wake_word_required"
         control.call.assert_awaited_once()
+
+
+async def test_room_list_selects_all_lights_and_rechecks_the_whole_plan(catalog):
+    control, devices = catalog
+    devices[0]["endpoints"].append(dict(devices[0]["endpoints"][0], id=9, name="Канал два"))
+    devices.extend([
+        device("2", room="Спальня"), device("3", room="Гостиная"),
+        device("4", kind="outlet"),
+    ])
+    await control.refresh()
+    router = IntentRouter(control, control, SimpleNamespace(ready=False, error="gigaedge_unavailable"))
+    result = transcript("Выключи свет на кухне, в спальне и в кухне")
+    result.intent_result = await router.parse(result.text)
+    node = devices[0]["id"]
+    assert [(a.command.device, a.command.endpoint_id) for a in result.intent_result.actions] == [
+        (node, 7), (node, 9), ("2", 7),
+    ]
+    control.call = AsyncMock()
+    devices.append(device("5", room="Спальня"))
+    await control.refresh()
+
+    outcome = await control.execute(result)
+    assert outcome.status == "skipped" and outcome.code == "catalog_changed"
+    assert all(a.code == "catalog_changed" for a in result.intent_result.actions)
+    control.call.assert_not_awaited()
+
+
+async def test_empty_light_group_is_resolved_without_guessing(catalog):
+    control, devices = catalog
+    devices[0]["endpoints"][0]["on_off"] = False
+    devices.extend([device("2", kind="outlet"), device("3", kind="switch")])
+    await control.refresh()
+    model = SimpleNamespace(ready=True, generate=AsyncMock())
+    control.call = AsyncMock()
+    router = IntentRouter(control, control, model)
+    result = transcript("Выключи свет везде")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).code == "no_matching_endpoints"
+    model.generate.assert_not_awaited()
+    control.call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("phrase,extra_targets", [
+    ("Выключи свет везде", []),
+    ("Выключи всё.", [("3", 7), ("4", 7)]),
+])
+async def test_whole_home_actions_in_diagnostics_execution_and_journal(
+        config, components, catalog, monkeypatch, phrase, extra_targets):
+    control, devices = catalog
+    first = devices[0]["id"]
+    devices[0]["endpoints"].append(dict(devices[0]["endpoints"][0], id=9, name="Канал два"))
+    devices.extend([
+        device("2", room="Спальня"), device("3", kind="outlet"), device("4", kind="switch"),
+        device("5", kind="sensor"),
+    ])
+    devices[1]["endpoints"].append(dict(devices[1]["endpoints"][0], id=9, on_off=False))
+    config.wake_word.enabled = config.matter.enabled = True
+    components.recognizer.recognize = lambda *_: transcript(phrase)
+    monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
+
+    async def power(tool, args):
+        if (args["device_id"], args["endpoint_id"]) == (first, 7):
+            return SimpleNamespace(is_error=True, structured_content={
+                "mode": "demo", "error": {"code": "device_unavailable"},
+            })
+        return SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": {
+            "device_id": args["device_id"], "endpoint_id": args["endpoint_id"], "confirmed_power": args["on"],
+        }})
+
+    control.call = AsyncMock(side_effect=power)
+    app = create_app(config, component_loader=lambda _: components)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        intent = (await client.post("/api/v1/intent", json={"text": phrase})).json()
+        assert intent["handler"] == "hassil" and intent["command"] is None and intent["status"] == "matched"
+        targets = [("2", 7), *extra_targets, (first, 7), (first, 9)]
+        assert [(a["command"]["device"], a["command"]["endpoint_id"]) for a in intent["actions"]] == targets
+        wake, speech, pause = (80, 25000), (320, 4000), (200, 0)
+        upload = {"file": ("command.wav", wav_bytes(signal(wake, speech, pause)))}
+        diagnostic, = (await client.post("/api/v1/pipeline", files=upload)).json()["results"]
+        assert diagnostic["execution"] is None and diagnostic["intent_result"]["actions"] == intent["actions"]
+        no_wake = {"file": ("no-wake.wav", wav_bytes(signal(speech, pause)))}
+        assert (await client.post("/api/v1/pipeline?execute=true", files=no_wake)).json()["results"] == []
+        control.call.assert_not_awaited()
+
+        result, = (await client.post("/api/v1/pipeline?execute=true", files=upload)).json()["results"]
+        assert control.call.await_args_list == [
+            call("set_device_power", {"device_id": node, "endpoint_id": endpoint, "on": False})
+            for node, endpoint in targets
+        ]
+        execution = result["execution"]
+        assert execution["status"] == "partial_failure"
+        statuses = ["confirmed"] * (1 + len(extra_targets)) + ["failed", "confirmed"]
+        assert [o["status"] for o in execution["data"]["actions"]] == statuses
+        row = (await client.get("/api/v1/overview")).json()["entries"][-1]
+        assert [a["outcome"] for a in row["intent"]["actions"]] == statuses
 
 
 async def test_microphone_wake_is_not_shared_with_http(config, components, catalog, monkeypatch):

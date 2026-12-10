@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call as mock_call
 
 import httpx
 import pytest
@@ -13,9 +13,9 @@ from .conftest import signal, wav_bytes
 from .test_matter import catalog, device, transcript
 
 
-def call(index, on):
+def call(index, on, category="light"):
     return {"name": "set_device_parameter", "arguments": {
-        "device_id": f"light_{index}", "parameter_name": "on_off", "value": on}}
+        "device_id": f"{category}_{index}", "parameter_name": "on_off", "value": on}}
 
 
 @pytest.fixture
@@ -60,6 +60,42 @@ async def test_compound_actions_and_partial_ambiguity(setup):
         control.call.reset_mock()
 
 
+@pytest.mark.parametrize("batch", ["complete", "incomplete", "wrong_power"])
+async def test_four_target_group_and_model_action_in_one_chain(setup, batch):
+    router, control, devices, model = setup
+    devices.extend([device("97", room="Спальня"), device("98", room="Кабинет", kind="outlet")])
+    await control.refresh()
+    all_off = [call(0, False), call(1, batch == "wrong_power"), call(2, False), call(0, False, "socket")]
+    kitchen_on = call(0, True)
+    if batch == "incomplete":
+        model.generate.side_effect = [[all_off[0], kitchen_on], [kitchen_on]]
+    else:
+        model.generate.return_value = [*all_off, kitchen_on]
+
+    result = transcript("Выключи всё, затем зажги люстру на кухне")
+    result.intent_result = await router.parse(result.text)
+    intent = result.intent_result
+    assert intent.handler == "gigaedge" and intent.status == "matched" and intent.command is None
+    assert (await control.execute(result)).status == "confirmed"
+    kitchen = devices[0]["id"]
+    assert control.call.await_args_list == [
+        mock_call("set_device_power", {"device_id": node, "endpoint_id": 7, "on": on})
+        for node, on in [(kitchen, False), ("97", False), ("98", False), ("99", False), (kitchen, True)]
+    ]
+    first, *retries = intent._gigaedge_responses
+    assert first.expected_calls == 5
+    if batch == "incomplete":
+        retry, = retries
+        assert retry.clause == "зажги люстру на кухне" and retry.expected_calls == 1
+        assert retry.calls[0].decision == "accepted"
+    else:
+        assert not retries
+        decisions = ["accepted"] * 5
+        if batch == "wrong_power":
+            decisions[1] = "target_mismatch"
+        assert [proposal.decision for proposal in first.calls] == decisions
+
+
 async def test_free_phrase_unknown_endpoint_and_catalog_change(setup):
     router, control, devices, model = setup
     result = transcript("Пусть на кухне станет темно")
@@ -73,6 +109,70 @@ async def test_free_phrase_unknown_endpoint_and_catalog_change(setup):
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).code == "unknown_endpoint"
     control.call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("proposals,decisions", [
+    ([call(0, False), call(1, False), call(2, False)], ["accepted"] * 3),
+    ([call(0, False), call(1, True), call(0, False, "socket"), call(12, False)],
+     ["accepted", "target_mismatch", "target_mismatch", "unknown_endpoint"]),
+])
+async def test_model_uses_verified_light_group_in_one_clause(setup, proposals, decisions):
+    router, control, devices, model = setup
+    devices.extend([device("97", room="Спальня"), device("98", room="Кабинет", kind="outlet")])
+    await control.refresh()
+    model.generate.return_value = proposals
+
+    result = transcript("Выключи вообще весь свет.")
+    result.intent_result = await router.parse(result.text)
+    intent = result.intent_result
+    assert intent.handler == "gigaedge" and intent.status == "matched" and intent.command is None
+    response, = intent._gigaedge_responses
+    assert response.expected_calls == 3
+    assert [proposal.decision for proposal in response.calls] == decisions
+    assert (await control.execute(result)).status == "confirmed"
+    assert control.call.await_args_list == [
+        mock_call("set_device_power", {"device_id": node, "endpoint_id": 7, "on": False})
+        for node in [devices[0]["id"], "97", "99"]
+    ]
+
+
+async def test_verified_light_group_survives_unavailable_model(setup):
+    router, control, _, model = setup
+    model.ready = False
+    model.error = "gigaedge_unavailable"
+    result = transcript("Выключи вообще весь свет.")
+    result.intent_result = await router.parse(result.text)
+    assert result.intent_result.handler == "hassil"
+    assert (await control.execute(result)).status == "confirmed"
+    assert control.call.await_count == 2
+    model.generate.assert_not_awaited()
+
+
+async def test_model_validates_each_proposal_for_one_device(setup):
+    router, control, devices, model = setup
+    model.generate.return_value = [call(0, False), call(1, True), call(12, False)]
+    result = transcript("Выключи люстру на кухне.")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "partial_failure"
+    assert result.intent_result._gigaedge_responses[0].expected_calls == 1
+    assert [action.code for action in result.intent_result.actions] == [None, "target_mismatch", "unknown_endpoint"]
+    control.call.assert_awaited_once_with(
+        "set_device_power", {"device_id": devices[0]["id"], "endpoint_id": 7, "on": False},
+    )
+
+
+async def test_model_executes_multiple_independently_verified_targets(setup):
+    router, control, devices, model = setup
+    devices[1] = device("99", room="Гостиная", kind="outlet")
+    await control.refresh()
+    model.generate.return_value = [call(0, False), call(0, False, "socket")]
+    result = transcript("Выключи освещение вместе с розеткой.")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "confirmed"
+    assert control.call.await_args_list == [
+        mock_call("set_device_power", {"device_id": node, "endpoint_id": 7, "on": False})
+        for node in [devices[0]["id"], "99"]
+    ]
 
 
 async def test_context_window_isolation(setup):
@@ -144,7 +244,7 @@ async def test_llm_http_diagnostics_do_not_execute(config, components, setup, mo
 async def test_journal_keeps_skipped_calls_and_generation_errors(config, components, setup, monkeypatch):
     _, control, _, model = setup
     config.matter.enabled = config.wake_word.enabled = True
-    components.recognizer.recognize = lambda *_: transcript("Выключи весь свет в доме")
+    components.recognizer.recognize = lambda *_: transcript("Пусть в доме станет темно")
     monkeypatch.setattr("voice.service.MatterControl", lambda _: control)
     app = create_app(config, component_loader=lambda _: components)
     async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -174,12 +274,43 @@ async def test_diagnostics_keeps_separate_responses_for_each_retry(setup):
     router, _, _, model = setup
     model.generate.side_effect = [[call(0, False)], [call(0, False)], [call(3, True)]]
 
-    result = await router.parse("Погаси люстру на кухне и включи торшер в гостиной")
+    result = await router.parse("Погаси люстру на кухне и зажги напольную лампу в гостиной")
 
     first, kitchen, living_room = result._gigaedge_responses
     assert first.expected_calls == 2 and first.calls[0].decision is None
     assert kitchen.clause == "Погаси люстру на кухне" and kitchen.calls[0].decision == "accepted"
-    assert living_room.clause == "включи торшер в гостиной" and living_room.calls[0].decision == "unknown_endpoint"
+    assert living_room.clause == "зажги напольную лампу в гостиной" and living_room.calls[0].decision == "unknown_endpoint"
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_model_failure_preserves_local_actions(setup, available):
+    router, control, devices, model = setup
+    model.ready = available
+    model.error = "gigaedge_unavailable"
+    model.generate.side_effect = VoiceError("gigaedge_incomplete", "Incomplete generation")
+    result = transcript("Погаси люстру на кухне и включи торшер в гостиной")
+    result.intent_result = await router.parse(result.text)
+    assert result.intent_result.command is None
+    assert (await control.execute(result)).status == "partial_failure"
+    unresolved, local = result.intent_result.actions
+    assert unresolved.code == ("gigaedge_incomplete" if available else "gigaedge_unavailable")
+    assert local.outcome == "confirmed"
+    control.call.assert_awaited_once_with("set_device_power", {"device_id": "99", "endpoint_id": 7, "on": True})
+
+
+@pytest.mark.parametrize("phrase,model_power", [
+    ("Погаси люстру на кухне", True),
+    ("Погаси люстру в гараже", False),
+    ("Погаси цветок на кухне", False),
+])
+async def test_structured_model_action_requires_matching_power_and_target(setup, phrase, model_power):
+    router, control, devices, model = setup
+    model.generate.side_effect = [[call(0, model_power), call(1, False)], [call(0, model_power)]]
+    result = transcript(f"{phrase} и выключи торшер в гостиной")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "partial_failure"
+    assert result.intent_result.actions[0].code == "target_mismatch"
+    control.call.assert_awaited_once_with("set_device_power", {"device_id": "99", "endpoint_id": 7, "on": False})
 
 
 async def test_error_loading_weights_keeps_routing(tmp_path, setup):

@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AudioLines, ChevronDown, Database, MapPin, Radio, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
+import { AudioLines, ChevronDown, Database, Radio, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
 import { Badge, type Tone } from "./ui";
 
 type Command = {
@@ -82,7 +82,7 @@ const reasons: Record<string, string> = {
   test_busy: "Другой WAV уже обрабатывается", device_unavailable: "Устройство недоступно",
   mcp_unconfirmed: "Нет ответа от контроллера", command_unconfirmed: "Контроллер не подтвердил действие",
   invalid_confirmation: "Контроллер вернул неполное подтверждение",
-  room_not_found: "Комната не найдена", no_matching_endpoints: "В комнате нет подходящих каналов",
+  room_not_found: "Комната не найдена", no_matching_endpoints: "Нет подходящих каналов",
   internal_error: "Внутренняя ошибка контроллера",
 };
 const actions: Record<string, string> = {
@@ -180,7 +180,10 @@ function GigaEdgeDiagnostics({ responses, code }: { responses: GigaEdgeResponse[
       {clause && <strong>«{clause}»</strong>}
       {calls === null ? <p className="voice-attempt-reason">{error}</p> : <>
         {calls.length !== expected_calls && <p className="voice-attempt-reason">
-          Вызовов от модели — {calls.length}, ожидалось — {expected_calls}. Список пропущен.
+          Вызовов от модели — {calls.length}, ожидалось — {expected_calls}.{" "}
+          {calls.some(call => call.decision === "accepted")
+            ? `Принято — ${calls.filter(call => call.decision === "accepted").length}.`
+            : "Список пропущен."}
         </p>}
         {!!calls.length && <ul className="voice-detail-list">
           {calls.map(({ call, device_name, endpoint_name, room, decision }, callIndex) => {
@@ -213,7 +216,7 @@ function ActionRow({ step, status, groupDevices }: { step: Action; status: strin
           <strong>{device}</strong>
           {endpoint && <p>{endpoint}</p>}
         </div>}
-        {cmd.room && <span className="voice-room"><MapPin size={14} aria-hidden="true" />{cmd.room}</span>}
+        {cmd.room && <span className="voice-room">{cmd.room}</span>}
       </> : cause && <strong className="voice-action-cause">{cause}</strong>}
       <Outcome status={status} />
     </div>

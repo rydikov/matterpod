@@ -6,6 +6,9 @@ expansion_rules:
   set: "(поставь|установи|выставь|задай)"
   percent_unit: "(процент|процента|процентов|%)"
   light_target: "{light:alias} [{room}]"
+  all_rooms: "(везде|повсюду|в доме|во всем доме|во всём доме|во всех комнатах|в каждой комнате)"
+  all_lights: "((весь свет|все лампы|все лампочки) [<all_rooms>]|(свет|освещение|лампы) <all_rooms>)"
+  all_devices: "(всё|все|все устройства) [<all_rooms>]"
   cover_target: "{cover:alias} [{room}]"
   climate_target: "{climate:alias} [{room}]"
 lists:
@@ -34,6 +37,18 @@ intents:
   light.turn_off:
     data:
       - sentences: ["<disable> <light_target>"]
+  light.all_on:
+    data:
+      - sentences: ["<enable> <all_lights>"]
+  light.all_off:
+    data:
+      - sentences: ["<disable> <all_lights>"]
+  power.all_on:
+    data:
+      - sentences: ["<enable> <all_devices>"]
+  power.all_off:
+    data:
+      - sentences: ["<disable> <all_devices>"]
   light.set_brightness:
     data:
       - sentences:

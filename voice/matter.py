@@ -17,7 +17,7 @@ from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from .contracts import ExecutionResult
-from .intent import INTENTS_DIR, ROOM_INTENTS, IntentRecognizer, ProposedAction, Target
+from .intent import INTENTS_DIR, ROOM_INTENTS, IntentRecognizer, Target
 
 logger = logging.getLogger("voice.matter")
 
@@ -176,51 +176,57 @@ class MatterControl:
     async def execute(self, result):
         if not await self.refresh(if_stale=True):
             return ExecutionResult(status="skipped", code="catalog_unavailable")
-        prior = result.intent_result
-        if prior and prior.handler == "gigaedge":
-            outcomes = []
-            for action in prior.actions:
-                if action.command is None:
-                    outcome = ExecutionResult(status="skipped", code=action.code)
-                elif not await self.refresh(if_stale=True):
-                    outcome = ExecutionResult(status="skipped", code="catalog_unavailable")
-                elif self.recognizer is not prior._snapshot:
+        intent = result.intent_result or await asyncio.to_thread(self.recognize, result.text)
+        result.intent_result = intent
+        if not intent.actions:
+            return ExecutionResult(status="skipped", code=intent.code or intent.status)
+
+        # Capture the original plan before action codes are replaced by execution results.
+        plan = [(action.command, action.candidates, action.code) for action in intent.actions]
+        snapshot = intent._snapshot
+        outcomes = []
+        catalog_changed = False
+        for action in intent.actions:
+            if action.command is None:
+                outcome = ExecutionResult(status="skipped", code=action.code)
+            elif not await self.refresh(if_stale=True):
+                outcome = ExecutionResult(status="skipped", code="catalog_unavailable")
+            else:
+                current = self.recognizer
+                while not catalog_changed and current is not snapshot:
+                    if intent.handler == "gigaedge":
+                        catalog_changed = True
+                        break
+                    checked = await asyncio.to_thread(current.recognize, result.text)
+                    catalog_changed = plan != [(a.command, a.candidates, a.code) for a in checked.actions]
+                    snapshot, current = current, self.recognizer
+                if catalog_changed:
                     outcome = ExecutionResult(status="skipped", code="catalog_changed")
                 else:
                     outcome = await self.send_command(action.command)
-                action.outcome = outcome.status
-                action.code = outcome.code
-                outcomes.append(outcome)
-            if not outcomes:
-                return ExecutionResult(status="skipped", code=prior.code or prior.status)
-            if len(outcomes) == 1:
-                return outcomes[0]
-            statuses = {entry.status for entry in outcomes}
-            if len(statuses) == 1:
-                status = outcomes[0].status
-            elif statuses & {"confirmed", "partial_failure"}:
-                status = "partial_failure"
-            elif "unconfirmed" in statuses:
-                status = "unconfirmed"
-            else:
-                status = "failed"
-            return ExecutionResult(status=status, mode=next((o.mode for o in outcomes if o.mode), None),
-                                   code=None if status == "confirmed" else status,
-                                   data={"actions": [o.model_dump() for o in outcomes]})
-        if prior and prior.status != "matched":
-            return ExecutionResult(status="skipped", code=prior.status)
-        # Recheck Hassil on the latest snapshot without silently changing its target.
-        intent = await asyncio.to_thread(self.recognize, result.text)
-        if prior and intent.command != prior.command and intent.status == "matched":
-            return ExecutionResult(status="skipped", code="catalog_changed")
-        if prior:
-            intent.parse_duration_ms = prior.parse_duration_ms
-        result.intent_result = intent
-        if intent.status != "matched":
-            return ExecutionResult(status="skipped", code=intent.status)
-        outcome = await self.send_command(intent.command)
-        intent.actions = [ProposedAction(command=intent.command, outcome=outcome.status, code=outcome.code)]
-        return outcome
+            action.outcome = outcome.status
+            action.code = outcome.code
+            outcomes.append(outcome)
+
+        if len(outcomes) == 1:
+            return outcomes[0]
+        statuses = {entry.status for entry in outcomes}
+        if len(statuses) == 1:
+            status = outcomes[0].status
+        elif statuses & {"confirmed", "partial_failure"}:
+            status = "partial_failure"
+        elif "unconfirmed" in statuses:
+            status = "unconfirmed"
+        else:
+            status = "failed"
+        code = None if status == "confirmed" else status
+        if status == "skipped" and catalog_changed:
+            code = "catalog_changed"
+        return ExecutionResult(
+            status=status, mode=next((o.mode for o in outcomes if o.mode), None),
+            code=code,
+            data={"actions": [o.model_dump() for o in outcomes]},
+        )
 
     async def send_command(self, cmd):
         on = cmd.intent.endswith("_on")

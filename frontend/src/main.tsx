@@ -217,7 +217,7 @@ function DeviceCard({
         </button>
       </div>
       <div className="device-meta">
-        <span className="device-room"><MapPin size={14} aria-hidden="true" />{device.room}</span>
+        <span className="device-room">{device.room}</span>
         <Badge tone={device.available ? "success" : "warning"} dot>
           {device.available ? "В сети" : "Не в сети"}
         </Badge>

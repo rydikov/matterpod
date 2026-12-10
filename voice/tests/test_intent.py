@@ -62,6 +62,44 @@ def test_ambiguous(recognizer):
     assert sorted(candidate.device for candidate in result.candidates) == ["bedroom_light", "kitchen_light", "living_room_light"]
 
 
+@pytest.mark.parametrize("phrase,on", [
+    ("Выключи свет везде", False),
+    ("Выключи весь свет в доме", False),
+    ("Погаси весь свет", False),
+    ("Включи освещение во всех комнатах", True),
+])
+def test_whole_home_light_group(recognizer, phrase, on):
+    result = recognizer.recognize(phrase)
+    assert result.status == "matched" and result.command is None and not result.candidates
+    assert [action.command.device for action in result.actions] == ["kitchen_light", "bedroom_light", "living_room_light"]
+    assert all(action.command.intent == ("light.turn_on" if on else "light.turn_off") for action in result.actions)
+
+
+@pytest.mark.parametrize("phrase,targets", [
+    ("Выключи свет на кухне и в спальне", [("light.turn_off", "kitchen_light"), ("light.turn_off", "bedroom_light")]),
+    ("Выключи свет в спальне и гостиной", [("light.turn_off", "bedroom_light"), ("light.turn_off", "living_room_light")]),
+    ("Выключи свет на кухне, в спальне и в гостиной", [
+        ("light.turn_off", "kitchen_light"), ("light.turn_off", "bedroom_light"), ("light.turn_off", "living_room_light"),
+    ]),
+    ("Выключи кухонный свет и ночник", [("light.turn_off", "kitchen_light"), ("light.turn_off", "bedroom_light")]),
+    ("Выключи ночник и ночника, затем включи ночник", [("light.turn_off", "bedroom_light"), ("light.turn_on", "bedroom_light")]),
+    ("Выключи ночник, а потом включи ночник", [("light.turn_off", "bedroom_light"), ("light.turn_on", "bedroom_light")]),
+])
+def test_lists_and_chains(recognizer, phrase, targets):
+    result = recognizer.recognize(phrase)
+    assert result.status == "matched" and result.command is None
+    assert [(part.command.intent, part.command.device) for part in result.actions] == targets
+
+
+@pytest.mark.parametrize("phrase", [
+    "Не включай свет на кухне", "Не выключай свет на кухне и в спальне",
+    "Выключи свет везде, кроме кухни", "Выключи свет везде кроме кухни",
+])
+def test_restricted_scope_does_not_expand_into_power_actions(recognizer, phrase):
+    result = recognizer.recognize(phrase)
+    assert result.status in {"unsupported", "unknown"} and not result.command and all(not a.command for a in result.actions)
+
+
 def test_custom_catalog_with_one_domain(tmp_path):
     shutil.copy(Path(__file__).parents[1] / "intents" / "ru.yaml", tmp_path)
     catalog = {

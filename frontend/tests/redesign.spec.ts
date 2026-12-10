@@ -123,8 +123,22 @@ test("journal expands GigaEdge calls and shows why they were skipped", async ({ 
     text: "Погаси торшер",
     gigaedge_diagnostics: [{ clause: null, expected_calls: 1, calls: null }],
   };
+  const batch = skipped.gigaedge_diagnostics[0]!;
+  const partiallyAccepted = {
+    ...skipped,
+    id: "91",
+    text: "Погаси люстру",
+    outcome: "partial_failure",
+    code: "partial_failure",
+    gigaedge_diagnostics: [{
+      ...batch,
+      calls: batch.calls.map((call, index) => ({ ...call, decision: index === 0 ? "accepted" : "target_mismatch" })),
+    }],
+  };
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route("**/api/voice/overview", route => route.fulfill({ json: overview([entry(88), skipped, error]) }));
+  await page.route("**/api/voice/overview", route => route.fulfill({
+    json: overview([entry(88), skipped, error, partiallyAccepted]),
+  }));
   await page.goto("/voice");
 
   const card = page.getByRole("article", { name: "«Выключи весь свет в доме»" });
@@ -139,6 +153,9 @@ test("journal expands GigaEdge calls and shows why they were skipped", async ({ 
   const errorCard = page.getByRole("article", { name: "«Погаси торшер»" });
   await errorCard.getByText("Диагностика GigaEdge", { exact: true }).click();
   await expect(errorCard.locator("details").getByText("Модель не завершила разбор", { exact: true })).toBeVisible();
+  const partialCard = page.getByRole("article", { name: "«Погаси люстру»" });
+  await partialCard.getByText("Диагностика GigaEdge", { exact: true }).click();
+  await expect(partialCard.getByText("Вызовов от модели — 2, ожидалось — 1. Принято — 1.")).toBeVisible();
   await expect(page.getByRole("article", { name: /88/ }).getByText("Диагностика GigaEdge")).toHaveCount(0);
 });
 
