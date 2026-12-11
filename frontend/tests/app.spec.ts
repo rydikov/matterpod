@@ -6,13 +6,34 @@ test("demo temperature light supports both controls and remembers values", async
   const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Северное сияние" }) });
   const brightness = card.getByRole("slider", { name: "Яркость" });
   const temperature = card.getByRole("slider", { name: "Цветовая температура" });
+  const lightCommands: object[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/light")) {
+      lightCommands.push(request.postDataJSON());
+    }
+  });
+  await expect(card.getByRole("button", { name: /Применить/ })).toHaveCount(0);
   await expect(brightness).toHaveValue("65");
   await expect(temperature).toHaveValue("3000");
-  await brightness.press("End");
-  await card.getByRole("button", { name: "Применить: Яркость" }).click();
+
+  await brightness.scrollIntoViewIfNeeded();
+  const { x, y, width, height } = (await brightness.boundingBox())!;
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width - 2, y + height / 2, { steps: 5 });
+  await expect(brightness).toHaveValue("100");
+  await expect(card.locator("output").first()).toHaveText("100 %");
+  expect(lightCommands).toEqual([]);
+  await page.mouse.move(x + width - 2, y - 20);
+  await page.mouse.up();
+  await expect.poll(() => lightCommands).toEqual([{ setting: "brightness", value: 100 }]);
+
   await expect(temperature).toBeEnabled();
   await temperature.press("End");
-  await card.getByRole("button", { name: "Применить: Цветовая температура" }).click();
+  await expect.poll(() => lightCommands).toEqual([
+    { setting: "brightness", value: 100 },
+    { setting: "color_temperature", value: 6500 },
+  ]);
   await expect(brightness).toBeEnabled();
   await page.reload();
   await expect(brightness).toHaveValue("100");

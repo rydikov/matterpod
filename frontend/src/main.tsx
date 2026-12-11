@@ -160,26 +160,39 @@ function Modal({
 
 type ChannelCommand = { on: boolean } | { setting: LightSettingName; value: number };
 
-function LightControl({ label, unit, setting, disabled, onApply }: {
+function LightControl({ label, unit, setting, disabled, onCommit }: {
   label: string; unit: string; setting: LightSetting; disabled: boolean;
-  onApply: (value: number) => Promise<boolean>;
+  onCommit: (value: number) => Promise<void>;
 }) {
   const id = useId();
+  const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<number | null>(null);
   const value = draft ?? setting.value;
   const selected = Math.max(setting.minimum, Math.min(setting.maximum, value ?? setting.minimum));
 
-  return <form className="light-control" onSubmit={async event => {
-    event.preventDefault();
-    if (!disabled && draft !== null && selected !== setting.value && await onApply(selected)) setDraft(null);
-  }}>
+  useEffect(() => {
+    const slider = input.current;
+    if (!slider) return;
+
+    // The native change event fires when the user commits a value. React's onChange previews it during the drag.
+    const commit = async () => {
+      const next = slider.valueAsNumber;
+      if (!disabled && next !== setting.value) await onCommit(next);
+      setDraft(null);
+    };
+    slider.addEventListener("change", commit);
+    return () => slider.removeEventListener("change", commit);
+  }, [disabled, onCommit, setting.value]);
+
+  return <div className="light-control">
     <label htmlFor={id}>{label}</label>
     <output htmlFor={id}>{value === null ? "—" : `${selected} ${unit}`}</output>
-    <input id={id} type="range" min={setting.minimum} max={setting.maximum} value={selected}
-      disabled={disabled} onChange={event => setDraft(event.currentTarget.valueAsNumber)} />
-    <button className="button secondary" type="submit" aria-label={`Применить: ${label}`}
-      disabled={disabled || draft === null || selected === setting.value}>Применить</button>
-  </form>;
+    <input ref={input} id={id} type="range" min={setting.minimum} max={setting.maximum} value={selected}
+      disabled={disabled} onChange={event => {
+        const next = event.currentTarget.valueAsNumber;
+        setDraft(next === setting.value ? null : next);
+      }} />
+  </div>;
 }
 
 function DeviceCard({
@@ -192,7 +205,7 @@ function DeviceCard({
   device: Device;
   canControl: boolean;
   busy: Record<string, boolean>;
-  onControl: (d: Device, ep: Endpoint, command: ChannelCommand) => Promise<boolean>;
+  onControl: (d: Device, ep: Endpoint, command: ChannelCommand) => Promise<void>;
   onEdit: () => void;
 }) {
   const controls = device.endpoints.filter((ep) => ep.on_off || ep.brightness || ep.color_temperature);
@@ -243,9 +256,9 @@ function DeviceCard({
                 )}
               </div>
               {ep.brightness && <LightControl label="Яркость" unit="%" setting={ep.brightness} disabled={disabled}
-                onApply={value => onControl(device, ep, { setting: "brightness", value })} />}
+                onCommit={value => onControl(device, ep, { setting: "brightness", value })} />}
               {ep.color_temperature && <LightControl label="Цветовая температура" unit="К" setting={ep.color_temperature} disabled={disabled}
-                onApply={value => onControl(device, ep, { setting: "color_temperature", value })} />}
+                onCommit={value => onControl(device, ep, { setting: "color_temperature", value })} />}
             </div>
           );
         })}
@@ -808,10 +821,8 @@ function App() {
     try {
       const path = "on" in command ? "power" : "light";
       await api(`/devices/${device.id}/endpoints/${ep.id}/${path}`, "POST", command);
-      return true;
     } catch (e) {
       notify(message(e), true);
-      return false;
     } finally {
       setBusy((v) => ({ ...v, [key]: false }));
     }

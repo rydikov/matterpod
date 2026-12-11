@@ -355,8 +355,7 @@ main > :is(.demo-banner, .connection-warning) { margin-block-end: var(--space-6)
   font-size: 12px;
 }
 .light-control output { color: var(--muted); font-variant-numeric: tabular-nums; }
-.light-control input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent-solid); }
-.light-control .button { min-height: 32px; padding: var(--space-1) var(--space-2); }
+.light-control input { grid-column: 1 / -1; width: 100%; min-width: 0; margin: 0; accent-color: var(--accent-solid); }
 .endpoint-label { align-items: flex-start; flex-direction: column; gap: var(--space-1); overflow-wrap: anywhere; font-size: 12px; font-weight: 750; }
 .power-label, .read-only { color: var(--muted); font-size: 11px; font-weight: 600; }
 .toggle {
