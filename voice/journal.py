@@ -23,7 +23,10 @@ class VoiceJournal:
         channels = []
         if execution:
             outcome, code = execution.status, execution.code
-            for row in (execution.data or {}).get("results") or []:
+            data = execution.data or {}
+            rows = data.get("results", []) + [row for step in data.get("actions", [])
+                                               for row in (step.get("data") or {}).get("results", [])]
+            for row in rows:
                 if not isinstance(row, dict) or not {"device_id", "endpoint_id", "success"} <= row.keys():
                     continue
                 channels.append({

@@ -180,7 +180,10 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
                                   created_at=datetime.now(timezone.utc).isoformat())
             await svc.storage.save_operation(operation)
             svc.jobs[operation.id] = asyncio.create_task(svc.commission(operation, body.code))
-            await svc.publish()
+            try:
+                await svc.publish()
+            except Exception as exc:
+                logging.getLogger("matterpod").warning("Commissioning state publish failed (%s)", type(exc).__name__)
         return operation
 
     @app.get("/api/operations/{operation_id}")

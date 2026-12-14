@@ -10,6 +10,7 @@ from voice.api import create_app
 from voice.audio import WavAudioSource
 from voice.config import MatterConfig
 from voice.contracts import AudioFrame, ExecutionResult, RecognitionResult, VoiceError
+from voice.journal import VoiceJournal
 from voice.matter import MatterControl
 from voice.router import IntentRouter
 from .conftest import signal, wav_bytes
@@ -95,18 +96,6 @@ async def test_room_channel_resolution_and_errors(catalog):
             "mode": "demo", "data": {"device_id": node, "endpoint_id": endpoint, "confirmed_power": True}})
         assert (await control.execute(transcript(phrase))).status == "confirmed"
         control.call.assert_awaited_with("set_device_power", {"device_id": node, "endpoint_id": endpoint, "on": True})
-    rows = {"failed": 1, "succeeded": 2, "results": [{"device_id": "5", "success": False}]}
-    control.call.return_value = SimpleNamespace(is_error=True, structured_content={
-        "mode": "demo", "data": rows, "error": {"code": "partial_failure"}})
-    result = await control.execute(transcript("выключи весь свет на кухне"))
-    assert result.status == "partial_failure" and result.data == rows
-    control.call.assert_awaited_with("set_room_power", {"room": "Кухня", "kind": "light", "on": False})
-    row = {"device_id": "5", "endpoint_id": 8, "success": True, "confirmed_power": False}
-    group = {"room": "Кухня", "kind": "light", "on": False, "failed": 0, "succeeded": 1, "matched": 1, "results": [row]}
-    control.call.return_value = SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": group})
-    assert (await control.execute(transcript("выключи весь свет на кухне"))).status == "confirmed"
-    row["confirmed_power"] = True
-    assert (await control.execute(transcript("выключи весь свет на кухне"))).status == "unconfirmed"
     control.call.return_value = SimpleNamespace(is_error=True, structured_content={
         "mode": "real", "error": {"code": "device_unavailable"}})
     assert (await control.execute(transcript("включи канал два"))).status == "failed"
@@ -118,6 +107,131 @@ async def test_room_channel_resolution_and_errors(catalog):
     control.http.get.side_effect = httpx2.ConnectError("offline")
     assert (await control.execute(transcript("включи канал два"))).code == "catalog_unavailable"
     control.call.assert_awaited_once()
+
+
+@pytest.mark.parametrize("codes,status", [
+    (["device_unavailable"], "failed"),
+    (["device_unavailable", "command_timeout"], "unconfirmed"),
+    ([None, "device_unavailable"], "partial_failure"),
+    ([None, None], "confirmed"),
+    (["invalid_confirmation", "invalid_confirmation"], "unconfirmed"),
+])
+async def test_room_status_and_journal_preserve_each_channel(catalog, codes, status):
+    control, devices = catalog
+    if len(codes) == 2:
+        devices.append(device("99", name="Бра", channel=8))
+    assert await control.refresh()
+    expected = list(zip([(devices[0]["id"], 7), ("99", 8)], codes))
+    by_target = dict(expected)
+
+    async def power(tool, args):
+        assert tool == "set_device_power" and args["on"] is False
+        code = by_target[(args["device_id"], args["endpoint_id"])]
+        if code and code != "invalid_confirmation":
+            return SimpleNamespace(is_error=True, structured_content={"mode": "demo", "error": {"code": code}})
+        return SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": {
+            "device_id": args["device_id"], "endpoint_id": args["endpoint_id"],
+            "confirmed_power": code == "invalid_confirmation",
+        }})
+
+    control.call = AsyncMock(side_effect=power)
+    result = transcript("Выключи весь свет на кухне")
+    result.execution = await control.execute(result)
+    assert result.intent_result.command.intent == "light.room_off"
+    assert result.execution.status == status
+    assert control.call.await_args_list == [
+        call("set_device_power", {"device_id": node, "endpoint_id": endpoint, "on": False})
+        for (node, endpoint), _ in expected
+    ]
+    journal = VoiceJournal()
+    journal.record("microphone", result=result)
+    entry, = journal.entries
+    assert entry["outcome"] == status
+    assert [((row["device"], row["endpoint_id"]), row["code"]) for row in entry["channels"]] == expected
+
+
+@pytest.mark.parametrize("mutate", ["add", "remove", "move"])
+async def test_single_room_skips_if_members_change_before_send(catalog, mutate):
+    control, devices = catalog
+    result = transcript("Выключи весь свет на кухне")
+    result.intent_result = control.recognize(result.text)
+    if mutate == "add":
+        devices.append(device("99", name="Бра"))
+    elif mutate == "remove":
+        devices.clear()
+    else:
+        devices[0]["room"] = "Спальня"
+    control.call = AsyncMock()
+    outcome = await control.execute(result)
+    assert (outcome.status, outcome.code) == ("skipped", "catalog_changed")
+    control.call.assert_not_awaited()
+
+
+async def test_room_transfer_cannot_add_a_target_during_dispatch(catalog):
+    control, devices = catalog
+    devices.append(device("99", room="Спальня", name="Бра"))
+    assert await control.refresh()
+    result = transcript("Выключи весь свет на кухне")
+    result.intent_result = control.recognize(result.text)
+
+    async def power(tool, args):
+        # The bridge reports another kitchen light after the final catalog read.
+        devices[-1]["room"] = "Кухня"
+        return SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": {
+            "device_id": args["device_id"], "endpoint_id": args["endpoint_id"], "confirmed_power": False,
+        }})
+
+    control.call = AsyncMock(side_effect=power)
+    assert (await control.execute(result)).status == "confirmed"
+    control.call.assert_awaited_once_with(
+        "set_device_power", {"device_id": devices[0]["id"], "endpoint_id": 7, "on": False},
+    )
+
+
+@pytest.mark.parametrize("changed", [True, False])
+async def test_group_bounds_parallel_calls_and_preserves_the_next_step(catalog, changed):
+    control, devices = catalog
+    devices.extend(device(str(20 + i), name=f"Бра {i}") for i in range(4))
+    assert await control.refresh()
+    result = transcript("Выключи всё, затем включи люстра")
+    result.intent_result = control.recognize(result.text)
+    four_started, release = asyncio.Event(), asyncio.Event()
+    sent = []
+    running = 0
+
+    async def power(tool, args):
+        nonlocal running
+        assert tool == "set_device_power"
+        if args["on"]:
+            assert running == 0 and len(sent) == 5
+        sent.append((args["device_id"], args["on"]))
+        running += 1
+        if running == 4:
+            four_started.set()
+        await release.wait()
+        running -= 1
+        return SimpleNamespace(is_error=False, structured_content={"mode": "demo", "data": {
+            "device_id": args["device_id"], "endpoint_id": args["endpoint_id"], "confirmed_power": args["on"],
+        }})
+
+    control.call = AsyncMock(side_effect=power)
+    execution = asyncio.create_task(control.execute(result))
+    try:
+        await asyncio.wait_for(four_started.wait(), 3)
+        assert len(sent) == 4
+        if changed:
+            devices.append(device("25", name="Новое бра"))
+            assert await control.refresh()
+    finally:
+        release.set()
+        outcome = await asyncio.wait_for(execution, 3)
+    original = [(str(node), False) for node in range(20, 24)]
+    if changed:
+        assert outcome.status == "partial_failure" and sent == original
+        assert [action.code for action in result.intent_result.actions[-2:]] == ["catalog_changed"] * 2
+    else:
+        assert outcome.status == "confirmed"
+        assert sent == original + [(devices[0]["id"], False), (devices[0]["id"], True)]
 
 
 async def test_audio_execution_requires_own_wake(config, components, catalog, monkeypatch):

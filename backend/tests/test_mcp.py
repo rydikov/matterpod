@@ -180,6 +180,7 @@ async def test_room_partial_failure_preserves_outlets_and_publishes_sse(running)
             assert len((await next_state())["devices"]) == 7
             result = await client.call_tool("set_room_power", {"room": "Гостиная", "kind": "light", "on": False})
             assert result.is_error
+            assert result.structured_content["error"]["code"] == "partial_failure"
             data = result.structured_content["data"]
             assert (data["matched"], data["succeeded"], data["failed"]) == (3, 2, 1)
             assert data["results"][-1]["error"]["code"] == "device_unavailable"
@@ -195,6 +196,42 @@ async def test_room_partial_failure_preserves_outlets_and_publishes_sse(running)
             assert device["endpoints"][1]["power"] is True
         devices = (await rest.get("/api/devices")).json()
         assert next(d for d in devices if d["id"] == "105") == device
+
+
+@pytest.mark.parametrize("offline,timeout,error_code,channel_codes", [
+    (True, False, "failed", ["device_unavailable"]),
+    (True, True, "command_unconfirmed", ["device_unavailable", "command_timeout"]),
+    (False, False, None, [None, None]),
+])
+async def test_room_status_when_all_channels_fail_or_succeed(running, monkeypatch, offline, timeout,
+                                                             error_code, channel_codes):
+    url, service = running
+    service.adapter.nodes["101"].available = not offline
+    if len(channel_codes) == 2:
+        service.adapter.nodes["103"].room = "Гостиная"
+    await service.changed()
+    original = service.adapter.power
+    sent = []
+
+    async def power(device_id, endpoint_id, on):
+        sent.append((device_id, endpoint_id, on))
+        if timeout:
+            await asyncio.sleep(1)
+        else:
+            await original(device_id, endpoint_id, on)
+
+    monkeypatch.setattr(service.adapter, "power", power)
+    if timeout:
+        monkeypatch.setattr("backend.app.service.POWER_TIMEOUT_SECONDS", 0.02)
+    async with mcp_client(url) as client:
+        result = await client.call_tool("set_room_power", {"room": "Гостиная", "kind": "light", "on": True})
+    body = result.structured_content
+    assert result.is_error == bool(error_code)
+    assert (body["error"] or {}).get("code") == error_code
+    rows = body["data"]["results"]
+    assert [(row["error"] or {}).get("code") for row in rows] == channel_codes
+    assert sorted(sent) == [(row["device_id"], row["endpoint_id"], True) for row in rows
+                            if (row["error"] or {}).get("code") != "device_unavailable"]
 
 
 async def test_room_target_snapshot_and_concurrency_limit(running, monkeypatch):

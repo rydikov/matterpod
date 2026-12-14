@@ -127,6 +127,88 @@ async def test_only_one_commission_at_a_time(tmp_path):
             assert sorted([first.status_code, second.status_code]) == [202, 409]
 
 
+@pytest.mark.parametrize("failure", ["save", "refresh"])
+async def test_commission_finalization_failure_releases_slot(client, monkeypatch, caplog, failure):
+    http, service = client
+    saved = service.storage.save_operation
+    changed = service.changed
+    commission = service.adapter.commission
+    entered, finish = asyncio.Event(), asyncio.Event()
+    commissioned = 0
+    failures = 0
+    code = "34970112332"
+
+    async def track_commission(payload):
+        nonlocal commissioned
+        commissioned += 1
+        entered.set()
+        await finish.wait()
+        return await commission(payload)
+
+    async def fail_once():
+        nonlocal failures
+        if not failures:
+            failures += 1
+            raise OSError(code)
+
+    async def save(operation):
+        if operation.state != "pending":
+            await fail_once()
+        await saved(operation)
+
+    async def refresh():
+        await fail_once()
+        await changed()
+
+    monkeypatch.setattr(service.adapter, "commission", track_commission)
+    if failure == "save":
+        monkeypatch.setattr(service.storage, "save_operation", save)
+    else:
+        monkeypatch.setattr(service, "changed", refresh)
+
+    first = await http.post("/api/commission", json={"code": code})
+    assert first.status_code == 202
+    await asyncio.wait_for(entered.wait(), 3)
+    assert (await http.post("/api/commission", json={"code": code})).status_code == 409
+    job, = service.jobs.values()
+    finish.set()
+    await asyncio.wait_for(job, 3)
+    assert failures == commissioned == 1 and not service.jobs
+    assert code not in caplog.text
+    result = await http.get(f"/api/operations/{first.json()['id']}")
+    assert result.json()["state"] == "succeeded"
+
+    second = await http.post("/api/commission", json={"code": code})
+    assert second.status_code == 202
+    await asyncio.wait_for(service.jobs[second.json()["id"]], 3)
+    assert commissioned == 2
+
+
+async def test_storage_sync_preserves_edits_and_skips_unchanged_rows(client):
+    http, service = client
+    storage = service.storage
+    edited = {"name": "Рабочая лампа", "room": "Кабинет"}
+    assert (await http.patch("/api/devices/101", json=edited)).status_code == 200
+    initial = storage.db.total_changes
+    await service.changed()
+    assert storage.db.total_changes == initial
+
+    service.adapter.connected = False
+    service.adapter.nodes["101"].endpoints[0].power = False
+    await service.changed()
+    offline = await service.get_device("101")
+    assert (offline.name, offline.room, offline.available, offline.endpoints[0].power) == (
+        "Рабочая лампа", "Кабинет", False, True,
+    )
+    service.adapter.connected = True
+    await service.changed()
+    assert storage.db.total_changes == initial + 1
+    restored = await service.get_device("101")
+    assert (restored.name, restored.room, restored.available, restored.endpoints[0].power) == (
+        "Рабочая лампа", "Кабинет", True, False,
+    )
+
+
 async def test_interrupted_operation_is_not_replayed(tmp_path):
     storage = Storage(tmp_path / "demo.sqlite3")
     await storage.open()

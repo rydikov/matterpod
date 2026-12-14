@@ -66,6 +66,7 @@ const reasons: Record<string, string> = {
   gigaedge_load_failed: "Не удалось загрузить GigaEdge", gigaedge_incomplete: "Модель не завершила разбор",
   unknown_endpoint: "Канал отсутствует в каталоге", target_mismatch: "Цель не совпадает с фразой",
   catalog_changed: "Каталог изменился после разбора",
+  group_restricted: "Не удалось однозначно применить ограничение группы",
   ambiguous: "Несколько подходящих каналов", unknown: "Команда не распознана", unsupported: "Действие не поддерживается",
   wake_not_detected: "Активация не обнаружена", speech_start_timeout: "Истекло время ожидания речи",
   no_speech: "Речь не обнаружена", max_duration: "Превышена длительность команды", catalog_unavailable: "Каталог недоступен",

@@ -58,6 +58,36 @@ async def test_conditional_command_is_not_executed(setup, text):
     control.call.assert_not_awaited()
 
 
+@pytest.mark.parametrize("restriction", [", не трогай чайник", ", только не розетку", ", но оставь чайник",
+                                          ". Не трогай чайник"])
+@pytest.mark.parametrize("ready", [True, False])
+async def test_group_exclusion_is_local_and_never_touches_the_kettle(setup, restriction, ready):
+    router, control, devices, model = setup
+    devices.append(device("98", name="Чайник", kind="outlet"))
+    assert await control.refresh()
+    model.ready = ready
+    model.generate.return_value = [call(0, False, "socket")]
+    result = transcript(f"Выключи всё{restriction}")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "confirmed"
+    assert control.call.await_args_list == [
+        mock_call("set_device_power", {"device_id": node, "endpoint_id": 7, "on": False})
+        for node in [devices[0]["id"], "99"]
+    ]
+    model.generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("exclusion", ["обогреватель", "весь свет на кухне"])
+async def test_unresolved_group_exclusion_leaves_independent_action(setup, exclusion):
+    router, control, _, model = setup
+    result = transcript(f"Выключи всё, но оставь {exclusion}, затем включи торшер")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "partial_failure"
+    assert result.intent_result.actions[0].code == "group_restricted"
+    control.call.assert_awaited_once_with("set_device_power", {"device_id": "99", "endpoint_id": 7, "on": True})
+    model.generate.assert_not_awaited()
+
+
 @pytest.mark.parametrize("text", [
     "Пока что включи торшер и выключи бра",
     "Включи пока что торшер и пока что выключи бра",
@@ -96,6 +126,7 @@ async def test_full_device_name_inside_chain(setup, separator, expected_devices)
 
 async def test_compound_actions_and_partial_ambiguity(setup):
     router, control, devices, model = setup
+    model.generate.return_value = [call(0, False)]
     result = transcript("Погаси люстру на кухне и включи торшер в гостиной")
     for ambiguous in (False, True):
         if ambiguous:
@@ -112,40 +143,42 @@ async def test_compound_actions_and_partial_ambiguity(setup):
         control.call.reset_mock()
 
 
-@pytest.mark.parametrize("batch", ["complete", "incomplete", "wrong_power"])
-async def test_four_target_group_and_model_action_in_one_chain(setup, batch):
+@pytest.mark.parametrize("power", [True, False])
+async def test_four_target_group_and_model_action_in_one_chain(setup, power):
     router, control, devices, model = setup
     devices.extend([device("97", room="Спальня"), device("98", room="Кабинет", kind="outlet")])
     await control.refresh()
-    all_off = [call(0, False), call(1, batch == "wrong_power"), call(2, False), call(0, False, "socket")]
-    kitchen_on = call(0, True)
-    if batch == "incomplete":
-        model.generate.side_effect = [[all_off[0], kitchen_on], [kitchen_on]]
-    else:
-        model.generate.return_value = [*all_off, kitchen_on]
+    model.generate.return_value = [call(0, power)]
 
     result = transcript("Выключи всё, затем зажги люстру на кухне")
     result.intent_result = await router.parse(result.text)
     intent = result.intent_result
     assert intent.handler == "gigaedge" and intent.status == "matched" and intent.command is None
-    assert (await control.execute(result)).status == "confirmed"
+    assert (await control.execute(result)).status == ("confirmed" if power else "partial_failure")
     kitchen = devices[0]["id"]
     assert control.call.await_args_list == [
         mock_call("set_device_power", {"device_id": node, "endpoint_id": 7, "on": on})
-        for node, on in [(kitchen, False), ("97", False), ("98", False), ("99", False), (kitchen, True)]
+        for node, on in [(kitchen, False), ("97", False), ("98", False), ("99", False)] +
+        ([(kitchen, True)] if power else [])
     ]
-    first, *retries = intent._gigaedge_responses
-    assert first.expected_calls == 5
-    if batch == "incomplete":
-        retry, = retries
-        assert retry.clause == "зажги люстру на кухне" and retry.expected_calls == 1
-        assert retry.calls[0].decision == "accepted"
-    else:
-        assert not retries
-        decisions = ["accepted"] * 5
-        if batch == "wrong_power":
-            decisions[1] = "target_mismatch"
-        assert [proposal.decision for proposal in first.calls] == decisions
+    model.generate.assert_awaited_once()
+    assert model.generate.await_args.args[1] == "зажги люстру на кухне"
+    response, = intent._gigaedge_responses
+    assert response.expected_calls == 1
+    assert response.calls[0].decision == ("accepted" if power else "target_mismatch")
+
+
+async def test_two_unknown_parts_share_one_generation_with_a_local_step(setup):
+    router, control, devices, model = setup
+    devices.append(device("97", room="Спальня", name="Настольная лампа"))
+    await control.refresh()
+    model.generate.return_value = [call(0, False), call(1, True)]
+    result = transcript("Погаси люстру на кухне, затем включи торшер, затем зажги настольную лампу в спальне")
+    result.intent_result = await router.parse(result.text)
+    assert (await control.execute(result)).status == "confirmed"
+    model.generate.assert_awaited_once()
+    assert model.generate.await_args.args[1] == "Погаси люстру на кухне; зажги настольную лампу в спальне"
+    assert [args.args[1]["device_id"] for args in control.call.await_args_list] == [devices[0]["id"], "99", "97"]
 
 
 async def test_free_phrase_unknown_endpoint_and_catalog_change(setup):
@@ -163,29 +196,22 @@ async def test_free_phrase_unknown_endpoint_and_catalog_change(setup):
     control.call.assert_not_awaited()
 
 
-@pytest.mark.parametrize("proposals,decisions", [
-    ([call(0, False), call(1, False), call(2, False)], ["accepted"] * 3),
-    ([call(0, False), call(1, True), call(0, False, "socket"), call(12, False)],
-     ["accepted", "target_mismatch", "target_mismatch", "unknown_endpoint"]),
-])
-async def test_model_uses_verified_light_group_in_one_clause(setup, proposals, decisions):
+@pytest.mark.parametrize("phrase", ["Выключи вообще весь свет.", "Выключи весь свет"])
+async def test_verified_light_group_needs_no_generation(setup, phrase):
     router, control, devices, model = setup
     devices.extend([device("97", room="Спальня"), device("98", room="Кабинет", kind="outlet")])
     await control.refresh()
-    model.generate.return_value = proposals
-
-    result = transcript("Выключи вообще весь свет.")
+    result = transcript(phrase)
     result.intent_result = await router.parse(result.text)
     intent = result.intent_result
-    assert intent.handler == "gigaedge" and intent.status == "matched" and intent.command is None
-    response, = intent._gigaedge_responses
-    assert response.expected_calls == 3
-    assert [proposal.decision for proposal in response.calls] == decisions
+    assert intent.handler == "hassil" and intent.status == "matched" and intent.command is None
+    assert not intent._gigaedge_responses
     assert (await control.execute(result)).status == "confirmed"
     assert control.call.await_args_list == [
         mock_call("set_device_power", {"device_id": node, "endpoint_id": 7, "on": False})
         for node in [devices[0]["id"], "97", "99"]
     ]
+    model.generate.assert_not_awaited()
 
 
 async def test_verified_light_group_survives_unavailable_model(setup):
@@ -204,14 +230,12 @@ async def test_verified_light_group_in_one_room(setup):
     router, control, devices, model = setup
     devices.extend([device("97", room="Спальня"), device("98", room="Спальня")])
     await control.refresh()
-    model.generate.return_value = [call(1, False), call(2, False)]
     result = transcript("Выключи вообще весь свет в спальне")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "confirmed"
     assert [args.args[1]["device_id"] for args in control.call.await_args_list] == ["97", "98"]
-    response, = result.intent_result._gigaedge_responses
-    assert response.expected_calls == 2
-    assert [proposal.decision for proposal in response.calls] == ["accepted", "accepted"]
+    assert result.intent_result.handler == "hassil"
+    model.generate.assert_not_awaited()
 
 
 async def test_model_validates_each_proposal_for_one_device(setup):
@@ -268,7 +292,7 @@ async def test_history_reference_inside_power_chain(setup, target_text, model_in
     prior = await router.parse("выключи торшер", key)
     router.remember(key, "выключи торшер", prior)
     light_on = call(model_index, True)
-    model.generate.side_effect = [[light_on, call(0, False, "socket")], [light_on]]
+    model.generate.return_value = [light_on]
     result = transcript(f"Включи {target_text} и выключи розетку на кухне")
     result.intent_result = await router.parse(result.text, key)
     assert (await control.execute(result)).status == expected_status
@@ -293,9 +317,7 @@ async def test_there_resolves_room_for_named_device(setup, heater_room, proposal
     text = "Включи там обогреватель"
     if chain:
         text += " и выключи розетку на кухне"
-        model.generate.side_effect = [[proposal, call(0, False, "socket")], [proposal]]
-    else:
-        model.generate.return_value = [proposal]
+    model.generate.return_value = [proposal]
     result = transcript(text)
     result.intent_result = await router.parse(text, key)
     await control.execute(result)
@@ -311,7 +333,7 @@ async def test_pronoun_after_mixed_group_leaves_all_candidates(setup):
     key = ("http_wav", True, "one")
     prior = "выключи всё"
     router.remember(key, prior, await router.parse(prior, key))
-    model.generate.return_value = [call(0, True, "socket"), call(1, False)]
+    model.generate.return_value = [call(0, True, "socket")]
     result = transcript("Включи его и выключи торшер")
     result.intent_result = await router.parse(result.text, key)
     assert (await control.execute(result)).status == "partial_failure"
@@ -346,6 +368,7 @@ async def test_native_timeout_preserves_hassil(tmp_path, monkeypatch, setup):
 
 async def test_llm_http_diagnostics_do_not_execute(config, components, setup, monkeypatch):
     router, control, _, model = setup
+    model.generate.return_value = [call(0, False)]
     config.matter.enabled = config.wake_word.enabled = True
     phrase = "Погаси люстру на кухне и включи торшер в гостиной"
     components.recognizer.recognize = lambda *_: transcript(phrase)
@@ -365,9 +388,9 @@ async def test_llm_http_diagnostics_do_not_execute(config, components, setup, mo
         assert "gigaedge_diagnostics" not in result["intent_result"]
         overview = (await client.get("/api/v1/overview")).json()
         response, = overview["entries"][-1]["gigaedge_diagnostics"]
-        assert response["expected_calls"] == 2
+        assert response["expected_calls"] == 1
         assert [(proposal["call"], proposal["device_name"], proposal["decision"]) for proposal in response["calls"]] == [
-            (call(0, False), "Люстра", "accepted"), (call(1, True), "Торшер", "accepted"),
+            (call(0, False), "Люстра", "accepted"),
         ]
         assert (await client.post("/api/v1/pipeline?execute=true", files={
             "file": ("no-wake.wav", wav_bytes(signal((320, 4000), (200, 0))))})).json()["results"] == []
@@ -395,10 +418,10 @@ async def test_journal_keeps_skipped_calls_and_generation_errors(config, compone
 
         first, second = (await client.get("/api/v1/overview")).json()["entries"]
         first_response, = first["gigaedge_diagnostics"]
-        assert first["code"] == second["code"] == "gigaedge_incomplete"
+        assert first["code"] == "target_mismatch" and second["code"] == "gigaedge_incomplete"
         assert first_response["expected_calls"] == 1
         assert [item["call"] for item in first_response["calls"]] == calls
-        assert [item["decision"] for item in first_response["calls"]] == [None, None]
+        assert [item["decision"] for item in first_response["calls"]] == ["target_mismatch", "target_mismatch"]
         assert second["gigaedge_diagnostics"] == [{"clause": None, "expected_calls": 1, "calls": None}]
         control.call.assert_not_awaited()
 
@@ -438,12 +461,50 @@ async def test_model_failure_preserves_local_actions(setup, available):
 ])
 async def test_structured_model_action_requires_matching_power_and_target(setup, phrase, model_power):
     router, control, devices, model = setup
-    model.generate.side_effect = [[call(0, model_power), call(1, False)], [call(0, model_power)]]
+    model.generate.return_value = [call(0, model_power)]
     result = transcript(f"{phrase} и выключи торшер в гостиной")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "partial_failure"
     assert result.intent_result.actions[0].code == "target_mismatch"
     control.call.assert_awaited_once_with("set_device_power", {"device_id": "99", "endpoint_id": 7, "on": False})
+
+
+@pytest.mark.parametrize("phrase,proposal", [
+    ("Включи вентилятор на кухне", call(0, True, "socket")),
+    ("Погаси люстру в гараже", call(0, False)),
+    ("Какая погода на кухне", call(0, True, "socket")),
+    ("Погаси люстру на кухне", call(0, True)),
+    ("Пусть на кухне станет темно", call(0, False, "socket")),
+])
+async def test_single_model_proposal_must_match_action_and_full_target(setup, phrase, proposal):
+    router, control, devices, model = setup
+    devices.append(device("98", name="Чайник", kind="outlet"))
+    assert await control.refresh()
+    model.generate.return_value = [proposal]
+    result = transcript(phrase)
+    result.intent_result = await router.parse(result.text)
+    outcome = await control.execute(result)
+    assert (outcome.status, outcome.code) == ("skipped", "target_mismatch")
+    control.call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+async def test_model_checks_the_named_channel_of_a_multi_channel_device(setup, index):
+    router, control, devices, model = setup
+    devices[0]["endpoints"].append(dict(devices[0]["endpoints"][0], id=8, name="Ночная лампа"))
+    assert await control.refresh()
+    model.generate.return_value = [call(index, False)]
+    result = transcript("Погаси люстру ночную лампу на кухне")
+    result.intent_result = await router.parse(result.text)
+    outcome = await control.execute(result)
+    if index == 0:
+        assert (outcome.status, outcome.code) == ("skipped", "target_mismatch")
+        control.call.assert_not_awaited()
+    else:
+        assert outcome.status == "confirmed"
+        control.call.assert_awaited_once_with("set_device_power", {
+            "device_id": devices[0]["id"], "endpoint_id": 8, "on": False,
+        })
 
 
 async def test_error_loading_weights_keeps_routing(tmp_path, setup):
@@ -478,18 +539,22 @@ async def test_successive_generations_share_worker(tmp_path, monkeypatch):
         await edge.close()
 
 
-async def test_clarification_does_not_repeat_confirmed_action(setup):
+@pytest.mark.parametrize("verb,on", [("включи", True), ("выключи", False)])
+async def test_clarification_preserves_direction_and_does_not_repeat_confirmed_action(setup, verb, on):
     router, control, devices, model = setup
     devices.append(device("999", "Гостиная", "Торшер"))
     await control.refresh()
+    model.generate.return_value = [call(0, False)]
     key = ("microphone", True, None)
-    first = transcript("Погаси люстру на кухне и включи торшер в гостиной")
+    first = transcript(f"Погаси люстру на кухне и {verb} торшер в гостиной")
     first.intent_result = await router.parse(first.text, key)
     first.execution = await control.execute(first)
     router.remember(key, first.text, first.intent_result, first.execution)
     control.call.reset_mock()
-    model.generate.return_value = [call(2, True)]
+    model.generate.reset_mock(return_value=True)
+    model.generate.return_value = [call(2, not on)]
     second = transcript("Второй, пожалуйста")
     second.intent_result = await router.parse(second.text, key)
     assert (await control.execute(second)).status == "confirmed"
-    control.call.assert_awaited_once_with("set_device_power", {"device_id": "999", "endpoint_id": 7, "on": True})
+    control.call.assert_awaited_once_with("set_device_power", {"device_id": "999", "endpoint_id": 7, "on": on})
+    model.generate.assert_not_awaited()

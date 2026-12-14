@@ -38,7 +38,8 @@ class Storage:
         for device in devices:
             await self.db.execute(
                 "INSERT INTO devices(id,snapshot) VALUES (?,?) "
-                "ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot",
+                "ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot "
+                "WHERE devices.snapshot <> excluded.snapshot",
                 (device.id, device.model_dump_json()),
             )
         if ids:
@@ -52,15 +53,21 @@ class Storage:
     async def devices(self, connected: bool = True) -> list[Device]:
         async with self.db.execute("SELECT * FROM devices ORDER BY rowid") as cursor:
             rows = await cursor.fetchall()
-        result = []
-        for row in rows:
-            device = Device.model_validate_json(row["snapshot"])
-            device.name = row["name"] or device.name
-            device.room = row["room"] or device.room
-            if not connected:
-                device.available = False
-            result.append(device)
-        return result
+        return [self._device(row, connected) for row in rows]
+
+    async def device(self, device_id: str, connected: bool = True) -> Device | None:
+        async with self.db.execute("SELECT * FROM devices WHERE id = ?", (device_id,)) as cursor:
+            row = await cursor.fetchone()
+        return self._device(row, connected) if row is not None else None
+
+    @staticmethod
+    def _device(row, connected: bool) -> Device:
+        device = Device.model_validate_json(row["snapshot"])
+        device.name = row["name"] or device.name
+        device.room = row["room"] or device.room
+        if not connected:
+            device.available = False
+        return device
 
     async def edit(self, device_id: str, edit: DeviceEdit):
         await self.db.execute("UPDATE devices SET name=?,room=? WHERE id=?", (edit.name, edit.room, device_id))

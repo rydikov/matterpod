@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from .intent import IntentResult
 
@@ -28,6 +28,7 @@ class AudioFrame:
 
 
 class ExecutionResult(BaseModel):
+    _message: str | None = PrivateAttr(default=None)
     status: Literal["confirmed", "partial_failure", "failed", "unconfirmed", "skipped"]
     mode: Literal["demo", "real"] | None = None
     code: str | None = None

@@ -58,7 +58,14 @@ def create_mcp_server(get_service: Callable[[], Service]) -> MCPServer:
         try:
             data = await operation(svc)
             if isinstance(data, RoomPowerResult) and data.failed:
-                error = ControlErrorInfo(code="partial_failure", message="Не все каналы выполнили команду. Проверьте results.")
+                if data.succeeded:
+                    code = "partial_failure"
+                elif any(row.error and row.error.code in {"command_timeout", "command_unconfirmed"}
+                         for row in data.results):
+                    code = "command_unconfirmed"
+                else:
+                    code = "failed"
+                error = ControlErrorInfo(code=code, message="Проверьте результаты отдельных каналов в results.")
         except AdapterError as exc:
             error = ControlErrorInfo(code=exc.code, message=exc.message)
         except Exception:
