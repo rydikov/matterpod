@@ -6,16 +6,16 @@ from collections import Counter, OrderedDict, deque
 
 from .contracts import VoiceError
 from .intent import (
-    POWER_VERBS, ROOM_START, Command, GigaEdgeCall, GigaEdgeResponse, ProposedAction, intent_from_actions, merge_actions,
-    target_command,
+    POWER_VERBS, Command, GigaEdgeCall, GigaEdgeResponse, IntentResult, ProposedAction, intent_from_actions,
+    merge_actions, target_command,
 )
+from .scope import LOCATION, ROOM_START, named, words
 
 CATEGORIES = {"light": "light", "outlet": "socket", "switch": "socket"}
 OUTCOMES = {"confirmed": "выполнено", "diagnostic": "предложено", "skipped": "пропущено",
             "unconfirmed": "нет подтверждения", "failed": "ошибка", "partial_failure": "выполнено частично"}
 ORDINAL = re.compile(r"(перв|втор|трет)(?:ый|ой|ий|ую|его|ого|ая|ью)")
 PRONOUNS = {"его", "ее", "этот", "эту"}
-LOCATION = re.compile(r"\s+(?=(?:в|во|на)\s+)")
 IMPLICIT_LIGHT = re.compile(r"^пусть\s*(.*?)\s*\b(?:станет|будет)\s+(темно|светло)(?:\s+(.+))?$")
 
 
@@ -46,21 +46,6 @@ def command(target, on):
     return target_command(target, target.domain + (".turn_on" if on else ".turn_off"))
 
 
-def words(text):
-    return re.findall(r"[а-яa-z0-9]+", text.casefold().replace("ё", "е"))
-
-
-def named(label, phrase):
-    # Require a complete label. Only allow case endings after a shared stem.
-    def stem(word):
-        return re.sub(r"^(\w{3,}?)(?:ого|ему|ую|ою|ею|ой|ая|ый|ий|[аяуюеыиь])$", r"\1", word)
-
-    tokens = words(label)
-    return bool(tokens) and len(tokens) == len(phrase) and all(
-        name == spoken or stem(name) == stem(spoken) for name, spoken in zip(tokens, phrase)
-    )
-
-
 def room_labels(room, vocabulary):
     return (f"в {room}", f"во {room}", f"на {room}", f"в комнате {room}",
             *vocabulary["rooms"].get(room.casefold(), []))
@@ -77,7 +62,7 @@ def object_targets(phrase, peers, vocabulary):
     ))]
 
 
-def target_options(text, peers, vocabulary):
+def target_options(text, peers, vocabulary, source_room=None):
     target, *room = LOCATION.split(text, maxsplit=1)
     if room:
         peers = [t for t in peers if named_room(t.room, words(room[0]), vocabulary)]
@@ -91,6 +76,8 @@ def target_options(text, peers, vocabulary):
                 current = [t for t in peers if named_room(t.room, tokens[:length], vocabulary)]
                 matches.extend(object_targets(tokens[length:], current, vocabulary))
         return list(dict.fromkeys(matches))
+    elif source_room is not None:
+        peers = [t for t in peers if t.room == source_room]
     return object_targets(words(target), peers, vocabulary)
 
 
@@ -128,7 +115,7 @@ def decode_power_call(call, mapping):
     return target, on, None
 
 
-def checked_call(call, mapping, clause, vocabulary, history):
+def checked_call(call, mapping, clause, vocabulary, history, source_room=None):
     target, on, error = decode_power_call(call, mapping)
     if error:
         return ProposedAction(code=error)
@@ -138,6 +125,7 @@ def checked_call(call, mapping, clause, vocabulary, history):
     previous = history[-1] if history else {}
     pending = previous.get("pending", [])
     peers = list(mapping.values())
+    satellite = source_room is not None
 
     if power is None:
         implicit = IMPLICIT_LIGHT.fullmatch(clause)
@@ -151,6 +139,8 @@ def checked_call(call, mapping, clause, vocabulary, history):
             return ProposedAction(code="target_mismatch")
         if room == ["там"]:
             peers = [t for t in peers if t.room in previous.get("rooms", [])]
+        elif not room and source_room is not None:
+            peers = [t for t in peers if t.room == source_room]
         else:
             peers = [t for t in peers if named_room(t.room, room, vocabulary)]
         options = [t for t in peers if t.domain == "light"]
@@ -160,6 +150,7 @@ def checked_call(call, mapping, clause, vocabulary, history):
         if "там" in words(target_text):
             peers = [t for t in peers if t.room in previous.get("rooms", [])]
             target_text = " ".join(token for token in words(target_text) if token != "там")
+            source_room = None
         reference, *room = LOCATION.split(target_text, maxsplit=1)
         tokens = words(reference)
         index = ordinal_index(tokens)
@@ -170,13 +161,13 @@ def checked_call(call, mapping, clause, vocabulary, history):
             options = [t for t in peers if (t.device, t.endpoint_id) in references
                        and (not room or named_room(t.room, words(room[0]), vocabulary))]
         else:
-            options = target_options(target_text, peers, vocabulary)
-            if not options:
+            options = target_options(target_text, peers, vocabulary, source_room)
+            if not options and not satellite:
                 # A model can propose several independently named channels in one fragment.
                 items = re.split(r"\s+(?:вместе с|и)\s+", target_text)
                 _, *shared_room = LOCATION.split(items[-1], maxsplit=1)
                 for item in items:
-                    options = target_options(item, peers, vocabulary)
+                    options = target_options(item, peers, vocabulary, None if shared_room else source_room)
                     if shared_room and not LOCATION.search(item) and not ROOM_START.match(item):
                         options = [t for t in options if named_room(t.room, words(shared_room[0]), vocabulary)]
                     if target in options:
@@ -237,10 +228,14 @@ class IntentRouter:
         if len(self.sessions) > 128:
             self.sessions.popitem(last=False)
 
-    async def parse(self, text, key=None):
+    async def parse(self, text, key=None, source_room=None):
         start = time.perf_counter()
+        if source_room is not None and self.matter and not await self.matter.refresh():
+            return IntentResult(status="unknown", code="catalog_unavailable")
         snapshot = self.matter.recognizer if self.matter else self.hassil
-        result, parts = await asyncio.to_thread(snapshot.analyze, text)
+        if source_room is not None and source_room not in snapshot.rooms:
+            return IntentResult(status="unknown", code="room_not_found")
+        result, parts = await asyncio.to_thread(snapshot.analyze, text, source_room)
         history = list(self.sessions.get(key, ()))
         if any(part.needs_model for part in parts):
             responses = []
@@ -250,11 +245,11 @@ class IntentRouter:
                     error = "catalog_unavailable"
                 elif snapshot is not self.matter.recognizer:
                     snapshot = self.matter.recognizer
-                    result, parts = await asyncio.to_thread(snapshot.analyze, text)
+                    result, parts = await asyncio.to_thread(snapshot.analyze, text, source_room)
             elif self.model.ready:
                 error = "catalog_unavailable"
             if any(part.needs_model for part in parts):
-                proposed, model_used = await self._fallback(parts, snapshot, history, responses, error)
+                proposed, model_used = await self._fallback(parts, snapshot, history, responses, error, source_room)
                 result = intent_from_actions(merge_actions(parts, proposed), "gigaedge" if model_used else "hassil")
                 result._snapshot = snapshot
                 result._gigaedge_responses = responses
@@ -278,7 +273,7 @@ class IntentRouter:
             response.calls.append(proposal)
         return response.calls
 
-    async def _fallback(self, parts, snapshot, history, responses, error):
+    async def _fallback(self, parts, snapshot, history, responses, error, source_room=None):
         scene, mapping = scene_for(snapshot.targets)
         resolved = [part.actions() for part in parts]
         unresolved = []
@@ -316,27 +311,27 @@ class IntentRouter:
         calls, error = await generate(phrase, expected_calls=count)
         if count == 1 or error:
             for index, part in unresolved:
-                resolved[index] = self._resolve_proposals(calls, part, mapping, history, error)
+                resolved[index] = self._resolve_proposals(calls, part, mapping, history, error, source_room)
             return resolved, True
 
         # Keep an aligned, validated proposal. Retry only unresolved fragments.
         aligned = calls if len(calls) == count else [None] * count
         for (index, part), proposal in zip(unresolved, aligned, strict=True):
             if proposal is not None:
-                action = self._decide(proposal, part, mapping, history)
+                action = self._decide(proposal, part, mapping, history, source_room)
                 if action.command or action.candidates:
                     resolved[index] = [action]
                     continue
             retry, error = await generate(part.text, clause=part.text)
-            resolved[index] = self._resolve_proposals(retry, part, mapping, history, error)
+            resolved[index] = self._resolve_proposals(retry, part, mapping, history, error, source_room)
         return resolved, True
 
-    def _resolve_proposals(self, proposals, part, mapping, history, error):
-        return [self._decide(proposal, part, mapping, history) for proposal in proposals] or [
+    def _resolve_proposals(self, proposals, part, mapping, history, error, source_room):
+        return [self._decide(proposal, part, mapping, history, source_room) for proposal in proposals] or [
             ProposedAction(code=error or "unknown")
         ]
 
-    def _decide(self, proposal, part, mapping, history):
-        action = checked_call(proposal.call, mapping, part.text, self.matter.vocabulary, history)
+    def _decide(self, proposal, part, mapping, history, source_room):
+        action = checked_call(proposal.call, mapping, part.text, self.matter.vocabulary, history, source_room)
         proposal.decision = action.code or "accepted"
         return action

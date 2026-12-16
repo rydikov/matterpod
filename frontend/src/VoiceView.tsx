@@ -24,6 +24,7 @@ type GigaEdgeResponse = {
 };
 type Entry = {
   id: string; at: string; source: string; text: string | null; code: string | null;
+  source_name?: string; source_room?: string;
   outcome: string; mode: string | null;
   intent: {
     command: Command | null; candidates: Command[];
@@ -40,11 +41,11 @@ type Overview = {
     error: string | null; catalog: { enabled?: boolean; fresh?: boolean; last_success?: string; devices?: number; rooms?: string[]; error?: string };
   };
   wake_word: { enabled: boolean; model: string };
-  last_activation: { at: string; source: string } | null;
+  last_activation: { at: string; source: string; source_name?: string; source_room?: string } | null;
   entries: Entry[];
 };
 
-const sources: Record<string, string> = { microphone: "Микрофон", wav: "Фоновый WAV", http_wav: "Тест WAV", none: "Микрофон отключён" };
+const sources: Record<string, string> = { microphone: "Микрофон", wav: "Фоновый WAV", http_wav: "Тест WAV", satellite: "Сателлит", none: "Микрофон отключён" };
 const stages: Record<string, string> = {
   WAKE_WORD_DETECTED: "Слово активации обнаружено", WAITING_FOR_SPEECH: "Ожидание речи",
   RECORDING: "Запись команды", RECOGNIZING: "Распознавание команды", COMPLETED: "Команда обработана",
@@ -84,6 +85,8 @@ const reasons: Record<string, string> = {
   mcp_unconfirmed: "Нет ответа от контроллера", command_unconfirmed: "Контроллер не подтвердил действие",
   invalid_confirmation: "Контроллер вернул неполное подтверждение",
   room_not_found: "Комната не найдена", no_matching_endpoints: "Нет подходящих каналов",
+  clarification_required: "Уточните, что выключить или включить", empty_transcript: "Распознавание не вернуло текст",
+  source_changed: "Настройки сателлита изменились", source_unavailable: "Не удалось проверить настройки сателлита",
   internal_error: "Внутренняя ошибка контроллера",
 };
 const actions: Record<string, string> = {
@@ -120,7 +123,7 @@ function searchText(entry: Entry) {
   const commands = [entry.intent?.command, ...(entry.intent?.candidates ?? [])];
   for (const step of entry.intent?.actions ?? []) commands.push(step.command, ...step.candidates);
   return [
-    entry.text,
+    entry.text, entry.source_name, entry.source_room,
     ...commands.flatMap(command => command ? [deviceLabel(command), endpointLabel(command), command.room] : []),
     ...entry.channels.flatMap(channel => [deviceLabel(channel), endpointLabel(channel)]),
   ].join(" ").toLocaleLowerCase("ru");
@@ -250,7 +253,8 @@ const Attempt = memo(function Attempt({ entry }: { entry: Entry }) {
         <Outcome status={entry.outcome} />
         <div className="voice-meta">
           <time dateTime={entry.at}>{time(entry.at)}</time>
-          <span>{sources[entry.source] ?? entry.source}</span>
+          <span>{entry.source_name ? `Сателлит «${entry.source_name}»` : sources[entry.source] ?? entry.source}</span>
+          {entry.source_room && <span>Комната сателлита: {entry.source_room}</span>}
           {entry.mode === "demo" && <Badge tone="accent">Демо</Badge>}
         </div>
       </header>
@@ -381,7 +385,7 @@ export default function VoiceView() {
       </section>
       <section><h2><Radio size={17} aria-hidden="true" /> Активация</h2>
         <strong>{data.wake_word.enabled ? data.wake_word.model.replaceAll("_", " ") : "Детектор отключён"}</strong>
-        <p>{activation ? `Последняя: ${time(activation.at)} · ${sources[activation.source]}` : "Активаций ещё не было"}</p>
+        <p>{activation ? `Последняя: ${time(activation.at)} · ${activation.source_name ?? sources[activation.source]}` : "Активаций ещё не было"}</p>
       </section>
       <section><h2><Database size={17} aria-hidden="true" /> Каталог Matter</h2>
         <strong>{catalog.enabled === false ? "Отключён" : catalog.fresh ? "Синхронизирован" : catalog.last_success ? "Данные устарели" : "Ожидание синхронизации"}</strong>
@@ -435,7 +439,7 @@ export default function VoiceView() {
       {!offline && !data && <div className="empty-state" role="status">Подключаемся к голосовому сервису…</div>}
       {data && !entries.length && <div className="empty-state">
         <AudioLines size={24} aria-hidden="true" />
-        <p>{allEntries?.length ? "По этим фильтрам ничего не найдено." : "Команд пока нет. Здесь появятся результаты с микрофона и тестовых WAV."}</p>
+        <p>{allEntries?.length ? "По этим фильтрам ничего не найдено." : "Команд пока нет."}</p>
       </div>}
       {!!entries.length && <ol ref={list} className="voice-journal" aria-label="История голосовых команд" tabIndex={0}
         onScroll={(event) => { follow.current = event.currentTarget.scrollTop < 8; }}>

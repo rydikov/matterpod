@@ -9,15 +9,21 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def source_fields(source, satellite):
+    if satellite is None:
+        return {"source": source}
+    return {"source": "satellite", "source_name": satellite.name, "source_room": satellite.room}
+
+
 class VoiceJournal:
     def __init__(self):
         self.entries = deque(maxlen=100)
         self.last_activation = None
 
-    def wake(self, source):
-        self.last_activation = {"at": timestamp(), "source": source}
+    def wake(self, source, *, satellite=None):
+        self.last_activation = {"at": timestamp(), **source_fields(source, satellite)}
 
-    def record(self, source, *, result=None, code=None, outcome="skipped"):
+    def record(self, source, *, result=None, code=None, outcome="skipped", satellite=None):
         intent = result.intent_result if result else None
         execution = result.execution if result else None
         channels = []
@@ -38,7 +44,7 @@ class VoiceJournal:
             outcome = "diagnostic"
             code = (intent.code or intent.status) if intent and intent.status != "matched" else None
         entry = {
-            "id": uuid4().hex, "at": timestamp(), "source": source, "text": result.text if result else None,
+            "id": uuid4().hex, "at": timestamp(), **source_fields(source, satellite), "text": result.text if result else None,
             "intent": intent.model_dump() if intent else None, "outcome": outcome, "code": code,
             "mode": execution.mode if execution else None, "channels": channels,
         }

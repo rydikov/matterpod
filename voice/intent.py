@@ -13,6 +13,8 @@ from hassil.intents import TextSlotList
 from hassil.util import normalize_text
 from pydantic import BaseModel, Field, JsonValue, PrivateAttr
 
+from .scope import ROOM_START, unknown_room
+
 INTENTS_DIR = Path(__file__).with_name("intents")
 POWER_DOMAINS = {"light", "outlet", "switch"}
 POWER_INTENTS = {f"{domain}.turn_{action}" for domain in POWER_DOMAINS for action in ("on", "off")}
@@ -34,13 +36,13 @@ COMMAND_VERB = (
 )
 COMMAND_START = re.compile("^" + COMMAND_VERB, re.I)
 FOR_NOW = re.compile(rf"\bпока\s+что\s+({COMMAND_VERB})|\b({COMMAND_VERB})\s+пока\s+что\b(?![-‑])", re.I)
-SEPARATOR = re.compile(
-    r"(\s*;\s*|\s*\.\s+(?=\w)|(?:\s*,\s*|\s+)(?:(?:и|а)\s+)?(?:затем|потом)\s+"
-    r"|(?:\s*,\s*|\s+)и\s+|\s*,\s*)",
-    re.I,
+SEPARATORS = (
+    r"\s*;\s*|\s*\.\s+(?=\w)|(?:\s*,\s*|\s+)(?:(?:и|а)\s+)?(?:затем|потом)\s+"
+    r"|(?:\s*,\s*|\s+)и\s+|\s*,\s*"
 )
+SEPARATOR = re.compile(f"({SEPARATORS})", re.I)
+SATELLITE_SEPARATOR = re.compile(rf"(\s+вместе\s+с\s+|{SEPARATORS})", re.I)
 LIGHT_ROOM = re.compile(r"^(?:весь свет|свет|освещение)\s+(.+)$", re.I)
-ROOM_START = re.compile(r"^(в|во|на)\s+", re.I)
 CONDITION = re.compile(r"\b(?:если|когда|пока|как только|при условии)\b", re.I)
 QUALIFIER = re.compile(r"\b(?:кроме|за исключением|не|только|без|или)\b", re.I)
 NEGATED_POWER = re.compile(r"^не\s+(?:включ\w*|выключ\w*|заж\w*|погас\w*|гаси)\b", re.I)
@@ -170,6 +172,7 @@ class IntentRecognizer:
             targets = [Target(key, item["domain"], item["room"], tuple(item["aliases"]))
                        for key, item in catalog["devices"].items()]
         self.targets = targets
+        self.rooms = frozenset(rooms)
         self.room_names = {}
         for room, phrases in rooms.items():
             for phrase in phrases:
@@ -190,30 +193,31 @@ class IntentRecognizer:
             slots[domain] = TextSlotList.from_strings(sorted(names), allow_template=False)
         self.lock = Lock()
 
-    def recognize(self, text: str) -> IntentResult:
-        return self.analyze(text)[0]
+    def recognize(self, text: str, source_room: str | None = None) -> IntentResult:
+        return self.analyze(text, source_room)[0]
 
-    def analyze(self, text: str) -> tuple[IntentResult, list[CommandPart]]:
-        result, parts = self._analyze(text)
+    def analyze(self, text: str, source_room: str | None = None) -> tuple[IntentResult, list[CommandPart]]:
+        result, parts = self._analyze(text, source_room)
         result._snapshot = self
         return result, parts
 
-    def _analyze(self, text: str) -> tuple[IntentResult, list[CommandPart]]:
+    def _analyze(self, text: str, source_room: str | None) -> tuple[IntentResult, list[CommandPart]]:
         if not text.strip() or len(text) > 512 or re.search(r"[-−+]\s*\d|\d[.,]\d", text):
             return IntentResult(status="unknown"), []
         text = re.sub(r"(?<=\d)\s*%", " процентов", text)
-        result = self._recognize(text)
+        result = self._recognize(text, source_room=source_room)
         if result.status != "unknown" or result.code:
             return result, []
         text, substitutions = FOR_NOW.subn(r"\1\2", text)
         if CONDITION.search(text):
             return IntentResult(status="unsupported"), []
         if substitutions:
-            result = self._recognize(text)
+            result = self._recognize(text, source_room=source_room)
             if result.status != "unknown" or result.code:
                 return result, []
 
-        chunks = SEPARATOR.split(re.sub(r"\bпожалуйста\b", "", text, flags=re.I))
+        separator = SATELLITE_SEPARATOR if source_room else SEPARATOR
+        chunks = separator.split(re.sub(r"\bпожалуйста\b", "", text, flags=re.I))
         groups: list[list[str]] = []
         for index in range(0, len(chunks), 2):
             phrase = normalize_text(chunks[index]).strip(" ,.!?")
@@ -233,38 +237,42 @@ class IntentRecognizer:
                 return result, []
             target = GROUP_MODIFIERS.sub("", phrase.partition(" ")[2]).strip()
             if GROUP_EXCLUSION.search(phrase) or QUALIFIER.search(phrase) or GROUP_START.match(target):
-                part, = self._group_parts([phrase])
+                part, = self._group_parts([phrase], source_room)
                 return intent_from_actions(part.actions()), [part]
-            part = self._part(text, result)
+            part = self._part(phrase if source_room else text, result, source_room)
             return part.result, [part]
 
         parts = [
             replace(part, group=index)
             for index, group in enumerate(groups)
-            for part in self._group_parts(group)
+            for part in self._group_parts(group, source_room)
         ]
         return intent_from_actions(merge_actions(parts, (part.actions() for part in parts))), parts
 
-    def _part(self, text: str, result: IntentResult) -> CommandPart:
+    def _part(self, text: str, result: IntentResult, source_room: str | None) -> CommandPart:
         if result.status == "unknown" and result.code is None:
             shortened = GROUP_MODIFIERS.sub("", text)
             if shortened != text:
-                scope = self._recognize(normalize_text(shortened).strip(" ,.!?"), groups_only=True)
+                scope = self._recognize(normalize_text(shortened).strip(" ,.!?"), groups_only=True, source_room=source_room)
                 if scope.status != "unknown" or scope.code:
                     return CommandPart(text, scope)
+            if source_room and unknown_room(text, self.room_names):
+                return CommandPart(text, IntentResult(status="unknown", code="room_not_found"))
         return CommandPart(text, result)
 
-    def _group_parts(self, group: list[str]) -> list[CommandPart]:
+    def _group_parts(self, group: list[str], source_room: str | None) -> list[CommandPart]:
         first, *rest = group[::2]
         joined = normalize_text("".join(group))
         if NEGATED_POWER.match(joined):
             return [CommandPart(joined, IntentResult(status="unsupported"))]
-        result = self._recognize(joined, expand_room=True)
+        result = self._recognize(joined, expand_room=True, source_room=source_room)
         if result.status == "unknown" and result.code is None:
             if exclusion := GROUP_EXCLUSION.search(joined):
                 prefix = joined[:exclusion.start()].strip(" ,.;—–-")
                 prefix = normalize_text(GROUP_MODIFIERS.sub("", prefix)).strip()
-                scope = self._recognize(prefix, expand_room=True, groups_only=True)
+                scope = self._recognize(prefix, expand_room=True, groups_only=True, source_room=source_room)
+                if source_room and scope.code == "clarification_required":
+                    return [CommandPart(joined, scope)]
                 name = joined[exclusion.end():].strip(" ,.!?")
                 excluded = self._recognize(f"включи {name}").command
                 if (scope.actions and all(action._group is not None for action in scope.actions)
@@ -280,12 +288,12 @@ class IntentRecognizer:
         verb, _, target = first.partition(" ")
         on = POWER_VERBS.get(verb.casefold())
         if not rest and result.status == "unknown" and result.code is None:
-            part = self._part(joined, result)
+            part = self._part(joined, result, source_room)
             if part.needs_model and GROUP_START.match(GROUP_MODIFIERS.sub("", target).strip()):
                 return [CommandPart(joined, IntentResult(status="unsupported", code="group_restricted"))]
             return [part]
         if result.status != "unknown" or result.code or not rest or on is None:
-            return [self._part(joined, result)]
+            return [self._part(joined, result, source_room)]
 
         room = LIGHT_ROOM.fullmatch(target)
         parts = []
@@ -309,8 +317,8 @@ class IntentRecognizer:
                     result = self._power_group(on, {"light"}, candidates)
                 parts.append(CommandPart(phrase, result))
         else:
-            first_part = self._part(first, self._recognize(first, expand_room=True))
-            if any(action._group is not None for action in first_part.result.actions):
+            first_part = self._part(first, self._recognize(first, expand_room=True, source_room=source_room), source_room)
+            if not source_room and any(action._group is not None for action in first_part.result.actions):
                 return [CommandPart(joined, IntentResult(status="unsupported", code="group_restricted"))]
             parts.append(first_part)
         for target in rest:
@@ -318,8 +326,8 @@ class IntentRecognizer:
             if target.casefold().startswith("не "):
                 result = IntentResult(status="unsupported")
             else:
-                result = self._recognize(phrase, expand_room=True)
-            parts.append(self._part(phrase, result))
+                result = self._recognize(phrase, expand_room=True, source_room=source_room)
+            parts.append(self._part(phrase, result, source_room))
         return parts
 
     def _room_list(self, first: str, rest: list[str]) -> list[str]:
@@ -360,23 +368,30 @@ class IntentRecognizer:
             action._group = group
         return intent_from_actions(actions)
 
-    def _recognize(self, text: str, *, expand_room: bool = False, groups_only: bool = False) -> IntentResult:
+    def _recognize(self, text: str, *, expand_room: bool = False, groups_only: bool = False,
+                   source_room: str | None = None) -> IntentResult:
         commands = {}
         unsupported = False
         with self.lock:
             for match in recognize_all(text, self.grammar):
                 name = match.intent.name
-                if name in GROUP_DOMAINS:
-                    return self._power_group(name.endswith("_on"), GROUP_DOMAINS[name])
-                if groups_only and name not in ROOM_INTENTS:
-                    continue
-                domain = name.partition(".")[0]
                 slots = {key: entity.value for key, entity in match.entities.items()}
+                if name in GROUP_DOMAINS:
+                    if source_room and "whole_home" not in slots:
+                        if name.startswith("power."):
+                            return IntentResult(status="unknown", code="clarification_required")
+                        return self._power_group(name.endswith("_on"), GROUP_DOMAINS[name], {source_room})
+                    return self._power_group(name.endswith("_on"), GROUP_DOMAINS[name])
                 alias = slots.pop("alias", None)
-                room = slots.pop("room", None)
+                room = slots.pop("room", None) or source_room
+                if source_room and name in {"light.turn_on", "light.turn_off"} and alias in {"свет", "освещение", "лампы"}:
+                    name = "light.room_on" if name.endswith("_on") else "light.room_off"
                 if name in ROOM_INTENTS:
                     commands[(name, None, None, room, ())] = Command(intent=name, device=None, room=room, parameters={})
                     continue
+                if groups_only:
+                    continue
+                domain = name.partition(".")[0]
                 if self.live and name not in POWER_INTENTS | ROOM_INTENTS:
                     unsupported = True
                     continue

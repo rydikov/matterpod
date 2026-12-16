@@ -36,6 +36,7 @@ test("demo temperature light supports both controls and remembers values", async
   ]);
   await expect(brightness).toBeEnabled();
   await page.reload();
+  await expect(page.locator(".topbar-connection .demo-banner")).toHaveText("Деморежим", { useInnerText: true });
   await expect(brightness).toHaveValue("100");
   await expect(temperature).toHaveValue("6500");
   await expect(card.getByRole("switch")).not.toBeChecked();
@@ -51,7 +52,7 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto("/devices");
   await expect(
-    page.getByText("Деморежим · Устройства виртуальные", { exact: true }),
+    page.locator(".topbar-connection").getByText("Деморежим · Устройства виртуальные", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Орбитальный свет" }),
@@ -60,7 +61,7 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
     path: testInfo.outputPath("desktop.png"),
     fullPage: true,
   });
-  await page
+  await page.locator(".device-toolbar-actions")
     .getByRole("button", { name: "Добавить устройство", exact: true })
     .click();
   const code = page.getByRole("textbox", { name: "Matter-код", exact: true });
@@ -182,7 +183,7 @@ test("mobile: navigation, filters, offline state and pairing failure", async ({
   await expect(
     page.getByRole("heading", { name: "Орбитальный свет" }),
   ).toHaveCount(0);
-  await page
+  await page.locator(".device-toolbar-actions")
     .getByRole("button", { name: "Добавить устройство", exact: true })
     .click();
   await page

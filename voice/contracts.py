@@ -36,6 +36,14 @@ class ExecutionResult(BaseModel):
     data: dict | None = None
 
 
+class SatelliteContext(BaseModel):
+    id: str
+    name: str
+    room: str
+    room_revision: int
+    room_valid: bool
+
+
 class RecognitionResult(BaseModel):
     success: bool = True
     text: str

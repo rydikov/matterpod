@@ -29,18 +29,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import "@fontsource/manrope/latin-400.css";
-import "@fontsource/manrope/latin-500.css";
-import "@fontsource/manrope/latin-600.css";
-import "@fontsource/manrope/latin-700.css";
-import "@fontsource/manrope/latin-800.css";
-import "@fontsource/manrope/cyrillic-400.css";
-import "@fontsource/manrope/cyrillic-500.css";
-import "@fontsource/manrope/cyrillic-600.css";
-import "@fontsource/manrope/cyrillic-700.css";
-import "@fontsource/manrope/cyrillic-800.css";
-import "@fontsource/space-grotesk/latin-400.css";
-import "@fontsource/space-grotesk/latin-500.css";
+import "@fontsource-variable/inter";
 import "@fontsource/space-grotesk/latin-600.css";
 import {
   api,
@@ -52,12 +41,13 @@ import {
   type State,
 } from "./api";
 import VoiceView from "./VoiceView";
-import { Badge, ThemeControl, type Tone } from "./ui";
+import SatellitesView from "./SatellitesView";
+import { Badge, Modal, ThemeControl, type Tone } from "./ui";
 import "./styles.css";
 
-const viewLabels = { voice: "Голос", devices: "Устройства", history: "Подключения" };
+const viewLabels = { voice: "Голос", devices: "Устройства", satellites: "Сателлиты", history: "Подключения" };
 type View = keyof typeof viewLabels;
-const tabs = { voice: AudioLines, devices: Layers3, history: Activity };
+const tabs = { voice: AudioLines, devices: Layers3, satellites: Radio, history: Activity };
 const operationStatuses = {
   pending: { label: "Подключаем устройство", tone: "accent" },
   succeeded: { label: "Подключено", tone: "success" },
@@ -105,57 +95,6 @@ function DeviceIcon({
             ? Command
             : Box;
   return <Icon size={size} strokeWidth={1.5} />;
-}
-
-function Modal({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      dialog?.close();
-      document.body.style.overflow = previous;
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="modal"
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="modal-inner">
-        <header className="modal-header">
-          <h2 id={titleId}>{title}</h2>
-          <button
-            className="icon-button"
-            onClick={onClose}
-            aria-label="Закрыть"
-          >
-            <X size={21} />
-          </button>
-        </header>
-        {children}
-      </div>
-    </dialog>
-  );
 }
 
 type ChannelCommand = { on: boolean } | { setting: LightSettingName; value: number };
@@ -903,26 +842,21 @@ function App() {
               </button>
               <h1>{view === "history" ? "Журнал подключений" : viewLabels[view]}</h1>
             </div>
-            <div className="topbar-status" role="status">
-              {connected
-                ? <span className="status-dot" role="img" aria-label={connectionStatus} />
-                : <Badge tone={connectionTone} dot>{connectionStatus}</Badge>}
+            <div className="topbar-connection">
+              <div className="topbar-status" role="status">
+                {connected
+                  ? <span className="status-dot" role="img" aria-label={connectionStatus} />
+                  : <Badge tone={connectionTone} dot>{connectionStatus}</Badge>}
+              </div>
+              {demo && <div className="demo-banner" title="Устройства виртуальные">
+                <CircleHelp size={14} aria-hidden="true" />
+                <span>Деморежим<span className="demo-detail"> · Устройства виртуальные</span></span>
+              </div>}
             </div>
             <ThemeControl />
-            {view === "devices" && (
-              <button className="button primary topbar-primary" onClick={beginAdd} disabled={!connected}>
-                <Plus size={17} aria-hidden="true" /> Добавить устройство
-              </button>
-            )}
           </div>
         </header>
         <main>
-          {demo && (
-            <div className="demo-banner">
-              <CircleHelp size={16} />
-              <span>Деморежим · Устройства виртуальные</span>
-            </div>
-          )}
           {!online && state && (
             <div className="connection-warning" role="status">
               <WifiOff size={17} /> Связь с панелью потеряна. Показываем
@@ -936,6 +870,7 @@ function App() {
             </div>
           )}
           {view === "voice" && <VoiceView />}
+          {view === "satellites" && <SatellitesView />}
           {view === "devices" && (
             <>
               {state && <section className="stats" aria-label="Состояние устройств">
@@ -963,28 +898,33 @@ function App() {
               </section>}
               <section className="devices-section">
                 <div className="device-toolbar">
-                  <div
-                    className="filter-tabs"
-                    role="group"
-                    aria-label="Доступность"
-                  >
-                    <button
-                      aria-pressed={filter === "all"}
-                      onClick={() => setFilter("all")}
+                  <div className="device-toolbar-actions">
+                    <div
+                      className="filter-tabs"
+                      role="group"
+                      aria-label="Доступность"
                     >
-                      Все устройства
-                    </button>
-                    <button
-                      aria-pressed={filter === "online"}
-                      onClick={() => setFilter("online")}
-                    >
-                      В сети
-                    </button>
-                    <button
-                      aria-pressed={filter === "offline"}
-                      onClick={() => setFilter("offline")}
-                    >
-                      Не в сети
+                      <button
+                        aria-pressed={filter === "all"}
+                        onClick={() => setFilter("all")}
+                      >
+                        Все устройства
+                      </button>
+                      <button
+                        aria-pressed={filter === "online"}
+                        onClick={() => setFilter("online")}
+                      >
+                        В сети
+                      </button>
+                      <button
+                        aria-pressed={filter === "offline"}
+                        onClick={() => setFilter("offline")}
+                      >
+                        Не в сети
+                      </button>
+                    </div>
+                    <button className="button primary" onClick={beginAdd} disabled={!connected}>
+                      <Plus size={17} aria-hidden="true" /> Добавить устройство
                     </button>
                   </div>
                   <div className="search-controls">

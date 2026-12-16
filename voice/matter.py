@@ -75,7 +75,7 @@ def plan_signature(intent):
     return [(action.command, tuple(action.candidates), action.code, action._room_targets) for action in intent.actions]
 
 
-def summarize(outcomes, data):
+def summarize(outcomes, data, *, detailed_code=False):
     statuses = {outcome.status for outcome in outcomes}
     if len(statuses) == 1:
         status = outcomes[0].status
@@ -90,7 +90,7 @@ def summarize(outcomes, data):
         code = None
     elif status == "skipped" and "catalog_changed" in codes:
         code = "catalog_changed"
-    elif statuses == {status} and len(codes) == 1:
+    elif len(codes) == 1 and (statuses == {status} or detailed_code):
         code = codes.pop()
     else:
         code = status
@@ -192,7 +192,7 @@ class MatterControl:
             # peer unexpectedly asks for another round of input.
             return await client.session.call_tool(tool, arguments)
 
-    async def execute(self, result):
+    async def execute(self, result, *, source_room=None, validate_source=None):
         if not await self.refresh(if_stale=True):
             return ExecutionResult(status="skipped", code="catalog_unavailable")
         intent = result.intent_result or await asyncio.to_thread(self.recognize, result.text)
@@ -205,14 +205,17 @@ class MatterControl:
         snapshot = intent._snapshot
         outcomes = []
         catalog_changed = False
+        source_error = None
         for _, grouped in groupby(intent.actions, key=lambda action: action._group or id(action)):
             actions = list(grouped)
             first = actions[0]
             if first.command is None:
                 step = [ExecutionResult(status="skipped", code=first.code)]
+            elif source_error:
+                step = [ExecutionResult(status="skipped", code=source_error) for _ in actions]
             elif catalog_changed:
                 step = [ExecutionResult(status="skipped", code="catalog_changed") for _ in actions]
-            elif not await self.refresh(if_stale=first._group is None):
+            elif not await self.refresh(if_stale=first._group is None and source_room is None):
                 step = [ExecutionResult(status="skipped", code="catalog_unavailable") for _ in actions]
             else:
                 current = self.recognizer
@@ -220,13 +223,15 @@ class MatterControl:
                     if intent.handler == "gigaedge":
                         catalog_changed = True
                         break
-                    checked = await asyncio.to_thread(current.recognize, result.text)
+                    checked = await asyncio.to_thread(current.recognize, result.text, source_room)
                     catalog_changed = plan != plan_signature(checked)
                     snapshot, current = current, self.recognizer
                 if catalog_changed:
                     step = [ExecutionResult(status="skipped", code="catalog_changed") for _ in actions]
+                elif validate_source and (source_error := await validate_source()):
+                    step = [ExecutionResult(status="skipped", code=source_error) for _ in actions]
                 elif first._group is not None:
-                    step = await self.send_group(actions, snapshot)
+                    step = await self.send_group(actions, snapshot, detailed_code=source_room is not None)
                     catalog_changed = self.recognizer is not snapshot
                 else:
                     step = [await self.send_command(first.command)]
@@ -237,9 +242,10 @@ class MatterControl:
 
         if len(outcomes) == 1:
             return outcomes[0]
-        return summarize(outcomes, {"actions": [o.model_dump() for o in outcomes]})
+        return summarize(outcomes, {"actions": [o.model_dump() for o in outcomes]},
+                         detailed_code=source_room is not None)
 
-    async def send_group(self, actions, snapshot):
+    async def send_group(self, actions, snapshot, *, detailed_code=False):
         slots = asyncio.Semaphore(4)
 
         async def send(cmd):
@@ -267,7 +273,8 @@ class MatterControl:
             })
         succeeded = sum(row["success"] for row in rows)
         return [summarize(outcomes, {"room": first.command.room, "kind": "light", "on": on, "matched": len(rows),
-                                    "succeeded": succeeded, "failed": len(rows) - succeeded, "results": rows})]
+                                    "succeeded": succeeded, "failed": len(rows) - succeeded, "results": rows},
+                          detailed_code=detailed_code)]
 
     async def send_command(self, cmd):
         if cmd.device is None or cmd.endpoint_id is None:

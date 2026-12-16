@@ -3,7 +3,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from .models import Device, DeviceEdit, Operation
+from .models import Device, DeviceEdit, Operation, SatelliteEdit
 
 
 class Storage:
@@ -16,6 +16,7 @@ class Storage:
         self.db.row_factory = aiosqlite.Row
         await self.db.executescript("""
             PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS devices (
                 id TEXT PRIMARY KEY, snapshot TEXT NOT NULL,
                 name TEXT, room TEXT
@@ -26,7 +27,23 @@ class Storage:
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS satellites (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, room TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE, last_seen_at REAL,
+                room_revision INTEGER NOT NULL DEFAULT 0, static_key TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS satellite_requests (
+                satellite_id TEXT NOT NULL REFERENCES satellites(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL, response TEXT, expires_at REAL NOT NULL,
+                PRIMARY KEY(satellite_id, request_id)
+            );
         """)
+        await self.db.execute("BEGIN IMMEDIATE")
+        async with self.db.execute("PRAGMA table_info(satellites)") as cursor:
+            columns = {row["name"] for row in await cursor.fetchall()}
+        if "static_key" not in columns:
+            await self.db.execute("ALTER TABLE satellites ADD COLUMN static_key TEXT NOT NULL DEFAULT ''")
+            await self.db.execute("UPDATE satellites SET static_key=key_hash")
         await self.db.commit()
 
     async def close(self):
@@ -88,4 +105,69 @@ class Storage:
 
     async def set_setting(self, key: str, value):
         await self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+        await self.db.commit()
+
+    async def satellites(self):
+        async with self.db.execute("SELECT * FROM satellites ORDER BY name COLLATE NOCASE, id") as cursor:
+            return await cursor.fetchall()
+
+    async def satellite(self, satellite_id):
+        async with self.db.execute("SELECT * FROM satellites WHERE id=?", (satellite_id,)) as cursor:
+            return await cursor.fetchone()
+
+    async def satellite_by_key(self, key_hash):
+        async with self.db.execute("SELECT * FROM satellites WHERE key_hash=?", (key_hash,)) as cursor:
+            return await cursor.fetchone()
+
+    async def create_satellite(self, satellite_id: str, edit: SatelliteEdit, key_hash: str, static_key: str):
+        await self.db.execute("INSERT INTO satellites(id,name,room,key_hash,static_key) VALUES (?,?,?,?,?)",
+                              (satellite_id, edit.name, edit.room, key_hash, static_key))
+        await self.db.commit()
+
+    async def edit_satellite(self, satellite_id: str, edit: SatelliteEdit):
+        await self.db.execute(
+            "UPDATE satellites SET name=?, room_revision=room_revision+(room<>?), room=? WHERE id=?",
+            (edit.name, edit.room, edit.room, satellite_id),
+        )
+        await self.db.commit()
+
+    async def delete_satellite(self, satellite_id: str):
+        async with self.db.execute("DELETE FROM satellites WHERE id=?", (satellite_id,)) as cursor:
+            removed = cursor.rowcount == 1
+        await self.db.commit()
+        return removed
+
+    async def satellite_heartbeat(self, key_hash, now):
+        async with self.db.execute("UPDATE satellites SET last_seen_at=? WHERE key_hash=?", (now, key_hash)) as cursor:
+            found = cursor.rowcount == 1
+        await self.db.commit()
+        return found
+
+    async def satellite_request(self, satellite_id, request_id, now):
+        async with self.db.execute(
+            "SELECT response FROM satellite_requests WHERE satellite_id=? AND request_id=? AND expires_at>?",
+            (satellite_id, request_id, now),
+        ) as cursor:
+            return await cursor.fetchone()
+
+    async def reserve_satellite_request(self, satellite_id, request_id, now, expires_at, capacity):
+        await self.db.execute("DELETE FROM satellite_requests WHERE expires_at<=?", (now,))
+        async with self.db.execute(
+            "INSERT OR IGNORE INTO satellite_requests(satellite_id, request_id, expires_at) "
+            "SELECT id, ?, ? FROM satellites WHERE id=? AND (SELECT COUNT(*) FROM satellite_requests) < ?",
+            (request_id, expires_at, satellite_id, capacity),
+        ) as cursor:
+            reserved = cursor.rowcount == 1
+        await self.db.commit()
+        return reserved
+
+    async def finish_satellite_request(self, satellite_id, request_id, response, expires_at):
+        if response is None:
+            await self.db.execute("DELETE FROM satellite_requests WHERE satellite_id=? AND request_id=?",
+                                  (satellite_id, request_id))
+        else:
+            await self.db.execute(
+                "UPDATE satellite_requests SET response=?, expires_at=? WHERE satellite_id=? AND request_id=?",
+                (json.dumps(response), expires_at, satellite_id, request_id),
+            )
         await self.db.commit()

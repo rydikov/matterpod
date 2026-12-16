@@ -20,9 +20,12 @@ def to_pcm(samples: np.ndarray) -> np.ndarray:
     return np.rint(np.clip(samples, -1, 32767 / 32768) * 32768).astype("<i2")
 
 
-def decode_wav(data: bytes | Path, max_seconds: float = 60) -> np.ndarray:
+def decode_wav(data: bytes | Path, max_seconds: float = 60, *, satellite=False) -> np.ndarray:
     try:
         with sf.SoundFile(io.BytesIO(data) if isinstance(data, bytes) else data) as wav:
+            if satellite and (wav.format != "WAV" or wav.subtype != "PCM_16" or
+                              wav.channels != 1 or wav.samplerate != SAMPLE_RATE):
+                raise VoiceError("unsupported_audio", "Use WAV PCM 16-bit mono at 16 kHz", 415)
             if wav.format not in {"WAV", "WAVEX", "RF64"}:
                 raise VoiceError("unsupported_audio", "Only WAV input is supported", 415)
             if wav.subtype not in {"PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"}:
@@ -76,8 +79,8 @@ class HttpAudioSource(WavAudioSource):
     """Uses the same normalized PCM and pacing as the file source."""
 
     @classmethod
-    def from_upload(cls, content: bytes, mode="batch", max_seconds=60):
-        return cls(decode_wav(content, max_seconds), mode)
+    def from_upload(cls, content: bytes, mode="batch", max_seconds=60, *, satellite=False):
+        return cls(decode_wav(content, max_seconds, satellite=satellite), mode)
 
 
 class MicrophoneAudioSource:

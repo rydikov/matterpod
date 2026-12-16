@@ -20,6 +20,7 @@ from starlette.types import Scope
 from .adapters import DemoAdapter, RealMatterAdapter
 from .mcp_api import create_mcp_server, transport_security
 from .models import AdapterError, CommissionRequest, DeviceEdit, LightSettingRequest, Operation, PowerRequest
+from .satellites import SatelliteCommands, router as satellite_router
 from .storage import Storage
 from .service import Service
 
@@ -28,7 +29,7 @@ class PanelFiles(StaticFiles):
     def get_path(self, scope: Scope) -> str:
         path = super().get_path(scope)
         # Keep serving the panel for old /rooms bookmarks so it can redirect them.
-        if path in {"voice", "devices", "rooms", "history"}:
+        if path in {"voice", "devices", "rooms", "history", "satellites"}:
             return "index.html"
         return path
 
@@ -69,7 +70,11 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
             await adapter.start(service.changed)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as http, mcp.session_manager.run():
                 app.state.voice_http = http
-                yield
+                app.state.satellite_commands = SatelliteCommands(service, http, voice_url())
+                try:
+                    yield
+                finally:
+                    await app.state.satellite_commands.close()
         finally:
             for task in list(service.jobs.values()):
                 task.cancel()
@@ -87,6 +92,7 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     # An exact ASGI route retains SDK middleware without a mount redirect or
     # consuming REST/static routes. Its session manager shares this app's lifespan.
     app.router.routes.append(Route("/mcp", endpoint=mcp_http, methods=["GET", "POST", "DELETE"]))
+    app.include_router(satellite_router)
 
     @app.middleware("http")
     async def same_origin(request: Request, call_next):
@@ -94,6 +100,8 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
             if origin and urlparse(origin).netloc != request.headers.get("host"):
+                if request.url.path.startswith("/api/satellite/v1/"):
+                    return JSONResponse({"code": "cross_origin"}, status_code=403)
                 return JSONResponse({"detail": "Запрос с другого сайта запрещён."}, status_code=403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -108,8 +116,11 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
         # Do not echo invalid inputs (including pairing codes) into responses or logs.
-        if getattr(request.scope.get("route"), "name", None) == "set_light_setting":
+        route = getattr(request.scope.get("route"), "name", None)
+        if route == "set_light_setting":
             return JSONResponse({"detail": "Укажите параметр света и его значение целым числом."}, status_code=422)
+        if route in {"create_satellite", "edit_satellite"}:
+            return JSONResponse({"detail": "Проверьте имя и комнату сателлита."}, status_code=422)
         return JSONResponse({"detail": "Проверьте введённые данные. Matter-код: 11 или 21 цифра либо строка MT:…. Название и комната не должны быть пустыми."}, status_code=422)
 
     def service() -> Service:
@@ -119,9 +130,12 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     async def health():
         return {"ok": True, "mode": selected_mode, "matter_connected": service().adapter.connected}
 
+    def voice_url():
+        return os.environ.get("VOICE_SERVICE_URL", "http://127.0.0.1:8000").rstrip("/")
+
     @app.get("/api/voice/overview")
     async def voice_overview():
-        base = os.environ.get("VOICE_SERVICE_URL", "http://127.0.0.1:8000")
+        base = voice_url()
         headers = {"Cache-Control": "no-store"}
         try:
             async with app.state.voice_http.get(f"{base.rstrip('/')}/api/v1/overview", allow_redirects=False) as response:

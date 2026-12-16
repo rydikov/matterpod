@@ -5,17 +5,19 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
+import httpx2
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
+from python_multipart.exceptions import MultipartParseError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .audio import HttpAudioSource
 from .backends import load_components
 from .config import Config, load_config
-from .contracts import VoiceError
+from .contracts import SatelliteContext, VoiceError
 from .intent import IntentResult
 from .observability import configure_logging
 from .service import VoiceService
@@ -56,7 +58,7 @@ async def read_upload(request: Request, limit: int) -> bytes:
         if upload.size is not None and upload.size > limit:
             raise VoiceError("upload_too_large", "Upload exceeds configured limit", 413)
         return await upload.read()
-    except MultiPartException:
+    except (MultiPartException, MultipartParseError):
         raise VoiceError("invalid_upload", "Invalid multipart upload", 400) from None
     finally:
         if form is not None:
@@ -190,6 +192,74 @@ def create_app(config: Config | None = None, *, component_loader=load_components
         except VoiceError as exc:
             app.state.service.journal.record("http_wav", code=exc.code, outcome="failed")
             raise
+
+    @app.post("/internal/v1/satellite-command", include_in_schema=False)
+    async def satellite_command(request: Request):
+        svc = app.state.service
+        auth = request.headers.get("authorization", "")
+        if not auth.startswith("Bearer ") or len(auth) != 50 or not svc.matter:
+            return JSONResponse({"code": "invalid_ticket"}, status_code=401)
+
+        async def context(method):
+            return await svc.matter.http.request(
+                method, f"{svc.matter.url}/api/internal/satellite-context",
+                headers={"Authorization": auth}, timeout=3,
+            )
+
+        def result(status, code):
+            return {"status": status, "code": code}
+
+        try:
+            reply = await context("POST")
+            if reply.status_code == 409:
+                return result("skipped", "source_changed")
+            if reply.status_code != 200:
+                return JSONResponse({"code": "invalid_ticket"}, status_code=401)
+            satellite = SatelliteContext.model_validate_json(reply.content)
+        except (httpx2.HTTPError, ValueError):
+            return result("failed", "source_unavailable")
+
+        async def validate_source():
+            try:
+                reply = await context("GET")
+                if reply.status_code in {401, 409}:
+                    return "source_changed"
+                reply.raise_for_status()
+                current = SatelliteContext.model_validate_json(reply.content)
+                return None if current.room_valid else "room_not_found"
+            except (httpx2.HTTPError, ValueError):
+                return "source_unavailable"
+
+        if svc.admission.locked():
+            return JSONResponse({"code": "busy"}, status_code=429)
+        try:
+            async with svc.admission:
+                content = await read_upload(request, cfg.api.max_upload_bytes)
+                source = await asyncio.to_thread(HttpAudioSource.from_upload, content, "batch",
+                                                 cfg.api.max_audio_seconds, satellite=True)
+                del content
+                try:
+                    if not cfg.wake_word.enabled:
+                        raise VoiceError("wake_word_required", "Execution requires wake word detection")
+                    svc.require_models()
+                    results = await until_disconnect(request, svc.http_pipeline.run(
+                        source, execute=True, satellite=satellite, validate_source=validate_source,
+                    ))
+                finally:
+                    await source.close()
+                execution = results[0].execution if results else None
+                if execution is None:
+                    raise VoiceError("empty_result", "Voice pipeline returned no result")
+                return result(execution.status, execution.code or (None if execution.status == "confirmed" else execution.status))
+        except VoiceError as exc:
+            if exc.code in {"invalid_upload", "upload_too_large", "unsupported_audio", "invalid_audio",
+                            "empty_audio", "audio_too_long"}:
+                return JSONResponse({"code": exc.code}, status_code=exc.status)
+            if exc.code == "asr_busy":
+                return JSONResponse({"code": "busy"}, status_code=429)
+            outcome = "skipped" if exc.code in {"wake_not_detected", "no_speech", "speech_start_timeout"} else "failed"
+            svc.journal.record("satellite", code=exc.code, outcome=outcome, satellite=satellite)
+            return result(outcome, exc.code)
 
     @app.get("/api/v1/events")
     async def events(request: Request):

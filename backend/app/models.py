@@ -39,6 +39,12 @@ class DeviceEdit(BaseModel):
     room: str = Field(default="Без комнаты", min_length=1, max_length=60)
 
 
+class SatelliteEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=80)
+    room: str = Field(min_length=1, max_length=60)
+
+
 class CommissionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(min_length=1, max_length=128, repr=False)
