@@ -79,26 +79,72 @@ test("theme follows the system, remembers a selection and keeps navigation acces
   await expect(menu).toBeFocused();
 });
 
-test("journal keeps the reader's position while its 100 entries update", async ({ page }) => {
+test("voice overview and journal show dates with two-digit years and colon-separated times", async ({ page }) => {
+  const command = entry(1);
+  const data = overview([command]);
+  const catalog = { ...data.status.catalog, last_success: "2026-12-07T14:26:12Z" };
+  await page.route("**/api/voice/overview", route => route.fulfill({
+    json: { ...data, status: { ...data.status, catalog } },
+  }));
+  await page.goto("/voice");
+
+  await expect(page.getByText(/^Последняя: \d{2}\.12\.26 \d{2}:\d{2}:00 · Микрофон$/)).toBeVisible();
+  await expect(page.getByText(/^Обновлён \d{2}\.12\.26 \d{2}:\d{2}:12$/)).toBeVisible();
+  const journalTime = page.getByRole("article").getByRole("time");
+  await expect(journalTime).toHaveText(/^\d{2}\.12\.26 \d{2}:\d{2}:00$/);
+  await expect(journalTime).toHaveAttribute("datetime", command.at);
+});
+
+test("voice overview shows satellite availability and opens the registry", async ({ page }) => {
+  const satellites = ["online", "offline", "pending"].map((status, index) => ({
+    id: String(index), name: `Демо-сателлит ${index}`, room: "Кухня", status,
+    room_valid: true, last_seen_at: status === "pending" ? null : "2026-12-07T14:25:00Z",
+  }));
+  let unavailable = false;
+  await page.route("**/api/voice/overview", route => route.fulfill({ json: overview([]) }));
+  await page.route("**/api/satellites", route => unavailable
+    ? route.fulfill({ status: 503, json: {} })
+    : route.fulfill({ json: { rooms: ["Кухня"], satellites } }));
+  await page.goto("/voice");
+
+  const summary = page.getByRole("region", { name: "Сателлиты", exact: true });
+  await expect(summary.getByText("В сети: 1 из 3", { exact: true })).toBeVisible();
+  satellites[1].status = "online";
+  await expect(summary.getByText("В сети: 2 из 3", { exact: true })).toBeVisible();
+  unavailable = true;
+  await expect(summary.getByText("Показаны последние данные")).toBeVisible();
+  await expect(summary.getByText("В сети: 2 из 3", { exact: true })).toBeVisible();
+
+  satellites.length = 0;
+  unavailable = false;
+  await expect(summary.getByText("Сателлитов пока нет", { exact: true })).toBeVisible();
+  await expect(summary.getByText("Показаны последние данные")).toBeHidden();
+  await summary.getByRole("link", { name: "Открыть список сателлитов" }).click();
+  await expect(page).toHaveURL(/\/satellites$/);
+  await expect(page.getByRole("heading", { name: "Сателлиты", exact: true })).toBeVisible();
+});
+
+test("journal uses page scrolling and keeps the reader's position while its entries update", async ({ page }) => {
   const entries: object[] = Array.from({ length: 100 }, (_, index) => index === 86 ? roomEntry : entry(index + 1));
   await page.route("**/api/voice/overview", route => route.fulfill({ json: overview(entries) }));
   await page.goto("/voice");
   const journal = page.getByRole("list", { name: "История голосовых команд" });
   const cards = journal.getByRole("article");
   await expect(cards).toHaveCount(100);
+  await expect(journal).toHaveCSS("overflow-y", "visible");
+  await expect(journal).toHaveCSS("max-height", "none");
   const group = cards.filter({ hasText: "Выключи весь свет в спальне" });
   await group.getByText("Результаты по каналам", { exact: false }).click();
   await expect(group.getByText("Устройство недоступно", { exact: true })).toBeVisible();
-  const relativeTop = () => group.evaluate(element =>
-    element.getBoundingClientRect().top - element.closest("ol")!.getBoundingClientRect().top);
-  await expect.poll(() => journal.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-  const before = await relativeTop();
+  const viewportTop = () => group.evaluate(element => element.getBoundingClientRect().top);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const before = await viewportTop();
 
   entries.shift();
   entries.push(entry(101));
   await expect(cards.first()).toHaveAccessibleName("«Включи свет в гостиной (101)»");
   await expect(cards).toHaveCount(100);
-  expect(Math.abs(await relativeTop() - before)).toBeLessThan(2);
+  expect(Math.abs(await viewportTop() - before)).toBeLessThan(2);
   await expect(group.getByText("Устройство недоступно", { exact: true })).toBeVisible();
 });
 

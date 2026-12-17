@@ -9,7 +9,6 @@ import {
   ChevronDown,
   CircleHelp,
   Command,
-  Ellipsis,
   Layers3,
   Lightbulb,
   LoaderCircle,
@@ -41,8 +40,8 @@ import {
   type State,
 } from "./api";
 import VoiceView from "./VoiceView";
-import SatellitesView from "./SatellitesView";
-import { Badge, Modal, ThemeControl, type Tone } from "./ui";
+import SatellitesView, { useSatelliteRegistry } from "./SatellitesView";
+import { Badge, CardActions, Modal, ThemeControl, type CardAction, type Tone } from "./ui";
 import "./styles.css";
 
 const viewLabels = { voice: "Голос", devices: "Устройства", satellites: "Сателлиты", history: "Подключения" };
@@ -139,14 +138,15 @@ function DeviceCard({
   canControl,
   busy,
   onControl,
-  onEdit,
+  onAction,
 }: {
   device: Device;
   canControl: boolean;
   busy: Record<string, boolean>;
   onControl: (d: Device, ep: Endpoint, command: ChannelCommand) => Promise<void>;
-  onEdit: () => void;
+  onAction: (action: CardAction) => void;
 }) {
+  const cardId = useId();
   const controls = device.endpoints.filter((ep) => ep.on_off || ep.brightness || ep.color_temperature);
   const primary = controls[0] ?? device.endpoints[0];
   const kind = primary?.kind || "other";
@@ -157,16 +157,10 @@ function DeviceCard({
           <DeviceIcon kind={kind} size={21} />
         </div>
         <div className="device-identity">
-          <h2><button className="device-title" onClick={onEdit}>{device.name}</button></h2>
+          <h2><button className="device-title" onClick={() => onAction("edit")}>{device.name}</button></h2>
           <span>{kindLabels[kind]}</span>
         </div>
-        <button
-          className="icon-button more"
-          aria-label={`Настроить ${device.name}`}
-          onClick={onEdit}
-        >
-          <Ellipsis size={20} />
-        </button>
+        <CardActions label={`Действия устройства «${device.name}»`} canDelete={canControl} onSelect={onAction} />
       </div>
       <div className="device-meta">
         <span className="device-room">{device.room}</span>
@@ -176,7 +170,8 @@ function DeviceCard({
       </div>
       <div className="card-controls">
         {controls.map((ep) => {
-          const powerState = ep.power === null ? "Неизвестно" : ep.power ? "Включено" : "Выключено";
+          const powerUnknown = ep.on_off && device.available && ep.power === null;
+          const powerStatusId = powerUnknown ? `${cardId}-${ep.id}` : undefined;
           const pending = busy[`${device.id}/${ep.id}`];
           const disabled = !canControl || !device.available || pending;
           return (
@@ -184,10 +179,11 @@ function DeviceCard({
               <div className="endpoint-control">
                 <div className="endpoint-label">
                   <span>{ep.name}</span>
-                  {ep.on_off && device.available && <span className="power-label">{powerState}</span>}
+                  {powerUnknown && <span id={powerStatusId} className="power-label">Неизвестно</span>}
                 </div>
                 {ep.on_off && (
                   <button type="button" role="switch" aria-checked={ep.power === true}
+                    aria-describedby={powerStatusId}
                     aria-label={`${device.name}: ${ep.name}`} className={`toggle ${ep.power ? "active" : ""}`}
                     disabled={disabled} onClick={() => void onControl(device, ep, { on: !ep.power })}>
                     <span>{pending && <LoaderCircle size={13} className="spin" />}</span>
@@ -215,13 +211,11 @@ function DeviceCard({
 function DeviceEditor({
   device,
   rooms,
-  connected,
   onClose,
   onToast,
 }: {
   device: Device;
   rooms: string[];
-  connected: boolean;
   onClose: () => void;
   onToast: (s: string) => void;
 }) {
@@ -229,7 +223,6 @@ function DeviceEditor({
   const [room, setRoom] = useState(device.room);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState(false);
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -237,19 +230,6 @@ function DeviceEditor({
     try {
       await api(`/devices/${device.id}`, "PATCH", { name, room });
       onToast("Настройки устройства сохранены");
-      onClose();
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function remove() {
-    setBusy(true);
-    setError("");
-    try {
-      await api(`/devices/${device.id}`, "DELETE");
-      onToast("Устройство удалено из MatterPod");
       onClose();
     } catch (e) {
       setError(message(e));
@@ -333,42 +313,44 @@ function DeviceEditor({
           </button>
         </div>
       </form>
-      <div className="danger-zone">
-        {confirm ? (
-          <>
-            <p>
-              Удалить устройство из MatterPod? Подключения к другим экосистемам
-              сохранятся.
-            </p>
-            <div className="inline-actions">
-              <button
-                className="button danger"
-                disabled={busy || !connected}
-                onClick={remove}
-              >
-                Да, удалить
-              </button>
-              <button
-                className="button secondary"
-                disabled={busy}
-                onClick={() => setConfirm(false)}
-              >
-                Оставить
-              </button>
-            </div>
-          </>
-        ) : (
-          <button
-            className="text-button danger-text"
-            disabled={busy || !connected}
-            onClick={() => setConfirm(true)}
-          >
-            Удалить устройство
-          </button>
-        )}
-      </div>
     </Modal>
   );
+}
+
+function DeviceRemoval({ device, connected, onClose, onRemoved }: {
+  device: Device;
+  connected: boolean;
+  onClose: () => void;
+  onRemoved: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function remove(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || !connected) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/devices/${device.id}`, "DELETE");
+      onRemoved();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title="Удалить устройство" onClose={() => { if (!busy) onClose(); }}>
+    <form onSubmit={remove}>
+      <p>Удалить «{device.name}» из MatterPod? Подключения к другим экосистемам сохранятся.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="modal-actions">
+        <button type="button" className="button secondary" onClick={onClose} disabled={busy}>Отмена</button>
+        <button type="submit" className="button danger" disabled={busy || !connected}>Да, удалить</button>
+      </div>
+    </form>
+  </Modal>;
 }
 
 const demoMatterCode = "3497-011-2332";
@@ -630,6 +612,7 @@ function App() {
   const [state, setState] = useState<State | null>(null);
   const [online, setOnline] = useState(false);
   const [view, setView] = useState<View>(locationView);
+  const satelliteRegistry = useSatelliteRegistry(view === "voice" || view === "satellites");
   const [query, setQuery] = useState("");
   const [room, setRoom] = useState("Все комнаты");
   const [filter, setFilter] = useState("all");
@@ -637,7 +620,7 @@ function App() {
   const [operationId, setOperationId] = useState(
     () => sessionStorage.getItem("matterpod-operation") || "",
   );
-  const [editId, setEditId] = useState<string | null>(null);
+  const [deviceDialog, setDeviceDialog] = useState<{ id: string; action: CardAction } | null>(null);
   const [system, setSystem] = useState(false);
   const [menu, setMenu] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -646,6 +629,7 @@ function App() {
   });
   const menuButton = useRef<HTMLButtonElement>(null);
   const navigation = useRef<HTMLElement>(null);
+  const deviceSearch = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState("");
   const [toastError, setToastError] = useState(false);
@@ -660,7 +644,7 @@ function App() {
       setView(next);
       setMenu(false);
       setAdding(false);
-      setEditId(null);
+      setDeviceDialog(null);
       setSystem(false);
     };
     syncLocation();
@@ -707,6 +691,10 @@ function App() {
   }, [toast]);
 
   const devices = state?.devices || [];
+  const navCounts: Partial<Record<View, number>> = {
+    devices: state?.devices.length,
+    satellites: satelliteRegistry.data?.satellites.length,
+  };
   const rooms = [...new Set(devices.map((d) => d.room))].sort();
   const available = devices.filter((d) => d.available).length;
   const active = devices.filter(
@@ -720,7 +708,7 @@ function App() {
   const pending = state?.operations.find((o) => o.state === "pending");
   const operation =
     state?.operations.find((o) => o.id === operationId) || pending;
-  const editing = devices.find((d) => d.id === editId);
+  const dialogDevice = devices.find((device) => device.id === deviceDialog?.id);
   const filtered = devices.filter(
     (d) =>
       (room === "Все комнаты" || d.room === room) &&
@@ -748,6 +736,11 @@ function App() {
     }
     setView(next);
     setMenu(false);
+  }
+  function followViewLink(event: React.MouseEvent<HTMLAnchorElement>, next: View) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(next);
   }
   function toggleSidebar() {
     const next = !sidebarCollapsed;
@@ -790,16 +783,13 @@ function App() {
         <nav id="main-navigation" ref={navigation} className="main-nav" aria-label="Основная навигация">
           {(Object.keys(tabs) as View[]).map((tab) => {
             const Icon = tabs[tab];
+            const count = navCounts[tab];
             return (
               <a key={tab} href={`/${tab}`} aria-current={view === tab ? "page" : undefined}
                 aria-label={viewLabels[tab]} title={sidebarCollapsed ? viewLabels[tab] : undefined}
-                onClick={(event) => {
-                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-                  event.preventDefault();
-                  navigate(tab);
-                }}>
+                onClick={event => followViewLink(event, tab)}>
                 <Icon size={18} aria-hidden="true" /><span className="nav-label">{viewLabels[tab]}</span>
-                {tab === "devices" && state && <span className="nav-count" aria-hidden="true">{devices.length}</span>}
+                {count !== undefined && <span className="nav-count" aria-hidden="true">{count}</span>}
                 {tab === "history" && pending && <span className="pending-dot" aria-hidden="true" />}
               </a>
             );
@@ -848,10 +838,7 @@ function App() {
                   ? <span className="status-dot" role="img" aria-label={connectionStatus} />
                   : <Badge tone={connectionTone} dot>{connectionStatus}</Badge>}
               </div>
-              {demo && <div className="demo-banner" title="Устройства виртуальные">
-                <CircleHelp size={14} aria-hidden="true" />
-                <span>Деморежим<span className="demo-detail"> · Устройства виртуальные</span></span>
-              </div>}
+              {demo && <span className="demo-banner">Виртуальные устройства</span>}
             </div>
             <ThemeControl />
           </div>
@@ -869,8 +856,12 @@ function App() {
               запуск и сеть Debian.
             </div>
           )}
-          {view === "voice" && <VoiceView />}
-          {view === "satellites" && <SatellitesView />}
+          {view === "voice" && <VoiceView
+            satellites={satelliteRegistry.data?.satellites}
+            satelliteError={satelliteRegistry.connectionError}
+            onSatellitesClick={event => followViewLink(event, "satellites")}
+          />}
+          {view === "satellites" && <SatellitesView {...satelliteRegistry} />}
           {view === "devices" && (
             <>
               {state && <section className="stats" aria-label="Состояние устройств">
@@ -945,6 +936,7 @@ function App() {
                     <label className="search">
                       <Search size={16} />
                       <input
+                        ref={deviceSearch}
                         aria-label="Поиск устройств"
                         placeholder="Найти устройство"
                         value={query}
@@ -994,7 +986,7 @@ function App() {
                         canControl={connected}
                         busy={busy}
                         onControl={controlChannel}
-                        onEdit={() => setEditId(device.id)}
+                        onAction={action => setDeviceDialog({ id: device.id, action })}
                       />
                     ))}
                   </div>
@@ -1078,14 +1070,26 @@ function App() {
           onToast={notify}
         />
       )}
-      {editing && (
+      {dialogDevice && deviceDialog?.action === "edit" && (
         <DeviceEditor
-          key={editing.id}
-          device={editing}
+          key={dialogDevice.id}
+          device={dialogDevice}
           rooms={rooms}
-          connected={connected}
-          onClose={() => setEditId(null)}
+          onClose={() => setDeviceDialog(null)}
           onToast={notify}
+        />
+      )}
+      {dialogDevice && deviceDialog?.action === "delete" && (
+        <DeviceRemoval
+          key={dialogDevice.id}
+          device={dialogDevice}
+          connected={connected}
+          onClose={() => setDeviceDialog(null)}
+          onRemoved={() => {
+            setDeviceDialog(current => current === deviceDialog ? null : current);
+            notify("Устройство удалено из MatterPod");
+            requestAnimationFrame(() => deviceSearch.current?.focus());
+          }}
         />
       )}
       {system && (

@@ -1,5 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AudioLines, ChevronDown, Database, Radio, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from "react";
+import { AudioLines, ChevronDown, Database, Radio, RadioTower, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
+import type { Satellite } from "./SatellitesView";
 import { Badge, type Tone } from "./ui";
 
 type Command = {
@@ -95,8 +96,16 @@ const actions: Record<string, string> = {
   "cover.open": "Открыть шторы", "cover.close": "Закрыть шторы", "cover.set_position": "Установить положение штор",
   "climate.set_temperature": "Установить температуру", "climate.set_mode": "Переключить режим",
 };
-const dateFormat = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const time = (value: string) => dateFormat.format(new Date(value));
+const dateFormat = new Intl.DateTimeFormat("ru-RU", {
+  day: "2-digit", month: "2-digit", year: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+function time(value: string) {
+  const { day, month, year, hour, minute, second } = Object.fromEntries(
+    dateFormat.formatToParts(new Date(value)).map(part => [part.type, part.value]),
+  );
+  return `${day}.${month}.${year} ${hour}:${minute}:${second}`;
+}
 const reason = (code: string) => reasons[code] ?? code;
 
 function actionLabel(cmd: Command) {
@@ -282,7 +291,11 @@ const Attempt = memo(function Attempt({ entry }: { entry: Entry }) {
   </li>;
 });
 
-export default function VoiceView() {
+export default function VoiceView({ satellites, satelliteError, onSatellitesClick }: {
+  satellites: Satellite[] | undefined;
+  satelliteError: boolean;
+  onSatellitesClick: MouseEventHandler<HTMLAnchorElement>;
+}) {
   const [data, setData] = useState<Overview | null>(null);
   const [offline, setOffline] = useState(false);
   const [query, setQuery] = useState("");
@@ -290,7 +303,6 @@ export default function VoiceView() {
   const [outcome, setOutcome] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const list = useRef<HTMLOListElement>(null);
-  const follow = useRef(true);
   const latestReceived = useRef<string | undefined>(undefined);
   const anchor = useRef<{ id: string | undefined; offset: number } | null>(null);
 
@@ -308,14 +320,16 @@ export default function VoiceView() {
         if (request.signal.aborted) return;
         const latest = overview.entries.at(-1)?.id;
         const journal = list.current;
-        if (latest !== latestReceived.current && journal && !follow.current) {
-          const top = journal.getBoundingClientRect().top;
-          const visible = Array.from(journal.children).find(
-            child => child.getBoundingClientRect().bottom > top,
-          ) as HTMLElement | undefined;
-          anchor.current = visible
-            ? { id: visible.dataset.entryId, offset: visible.getBoundingClientRect().top - top }
-            : null;
+        if (latest !== latestReceived.current && journal) {
+          const headerBottom = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+          if (journal.getBoundingClientRect().top < headerBottom) {
+            const visible = Array.from(journal.children).find(
+              child => child.getBoundingClientRect().bottom > headerBottom,
+            ) as HTMLElement | undefined;
+            anchor.current = visible
+              ? { id: visible.dataset.entryId, offset: visible.getBoundingClientRect().top }
+              : null;
+          }
         }
         latestReceived.current = latest;
         setData(previous => {
@@ -352,49 +366,52 @@ export default function VoiceView() {
     const position = anchor.current;
     anchor.current = null;
     const journal = list.current;
-    if (!journal) return;
-    if (follow.current) {
-      journal.scrollTop = 0;
-    } else if (position) {
-      const card = Array.from(journal.children).find(child => (child as HTMLElement).dataset.entryId === position.id);
-      if (card) journal.scrollTop += card.getBoundingClientRect().top - journal.getBoundingClientRect().top - position.offset;
-    }
+    if (!journal || !position) return;
+    const card = Array.from(journal.children).find(child => (child as HTMLElement).dataset.entryId === position.id);
+    if (card) window.scrollBy(0, card.getBoundingClientRect().top - position.offset);
   }, [entries]);
-
-  function resetScroll() {
-    follow.current = true;
-    anchor.current = null;
-  }
 
   const status = data?.status;
   const catalog = status?.catalog;
   const activation = data?.last_activation;
   const activeStage = status && (stages[status.state] ?? (status.http_busy ? stages[status.http_state] ?? "Обработка WAV" : null));
   const idle = status?.background_finished ? "Фоновый WAV обработан" : status?.audio_source === "none" ? "Ожидание WAV" : data?.wake_word.enabled ? "Ожидание слова активации" : "Ожидание речи";
+  const satelliteStatus = satellites?.length
+    ? `В сети: ${satellites.filter(satellite => satellite.status === "online").length} из ${satellites.length}`
+    : satellites ? "Сателлитов пока нет" : satelliteError ? "Список недоступен" : "Загрузка списка…";
   const filtersActive = Number(Boolean(parser)) + Number(Boolean(outcome));
   const isFiltering = Boolean(query.trim()) || filtersActive > 0;
   return <section className="voice-view" aria-label="Голосовой сервис">
     {offline && <p className="connection-warning" role="status">Голосовой сервис недоступен.{data && " Показаны последние полученные данные."}</p>}
-    {data && status && catalog && <div className="voice-status-grid">
-      <section><h2><AudioLines size={17} aria-hidden="true" /> Распознавание</h2>
-        <strong>{status.ready ? activeStage ?? idle : "Сервис не готов"}</strong>
-        <p>{sources[status.audio_source]}{status.audio_source === "none" && " · доступны тесты WAV"}</p>
-        <p>Аудиомодели {status.models_ready ? "готовы" : "не загружены"}</p>
-        {status.gigaedge && <p>GigaEdge · {status.gigaedge.ready ? "готова" : reason(status.gigaedge.error ?? "gigaedge_unavailable")}</p>}
-        {status.error && <p>{reason(status.error)}</p>}
+    <div className="voice-status-grid">
+      {data && status && catalog && <>
+        <section><h2><AudioLines size={17} aria-hidden="true" /> Распознавание</h2>
+          <strong>{status.ready ? activeStage ?? idle : "Сервис не готов"}</strong>
+          <p>{sources[status.audio_source]}{status.audio_source === "none" && " · доступны тесты WAV"}</p>
+          <p>Аудиомодели {status.models_ready ? "готовы" : "не загружены"}</p>
+          {status.gigaedge && <p>GigaEdge · {status.gigaedge.ready ? "готова" : reason(status.gigaedge.error ?? "gigaedge_unavailable")}</p>}
+          {status.error && <p>{reason(status.error)}</p>}
+        </section>
+        <section><h2><Radio size={17} aria-hidden="true" /> Активация</h2>
+          <strong>{data.wake_word.enabled ? data.wake_word.model.replaceAll("_", " ") : "Детектор отключён"}</strong>
+          <p>{activation ? `Последняя: ${time(activation.at)} · ${activation.source_name ?? sources[activation.source]}` : "Активаций ещё не было"}</p>
+        </section>
+        <section><h2><Database size={17} aria-hidden="true" /> Каталог Matter</h2>
+          <strong>{catalog.enabled === false ? "Отключён" : catalog.fresh ? "Синхронизирован" : catalog.last_success ? "Данные устарели" : "Ожидание синхронизации"}</strong>
+          {catalog.devices != null && <p>Устройств: {catalog.devices}</p>}
+          {!!catalog.rooms?.length && <p>Комнаты: {catalog.rooms.join(", ")}</p>}
+          {catalog.last_success && <p>Обновлён {time(catalog.last_success)}</p>}
+          {catalog.error && <p>Ошибка: {reason(catalog.error)}</p>}
+        </section>
+      </>}
+      <section aria-labelledby="voice-satellites-title">
+        <h2 id="voice-satellites-title"><RadioTower size={17} aria-hidden="true" /> Сателлиты</h2>
+        <strong>{satelliteStatus}</strong>
+        {satellites && satelliteError && <p>Показаны последние данные</p>}
+        <p><a className="voice-status-link" href="/satellites" aria-label="Открыть список сателлитов"
+          onClick={onSatellitesClick}>Открыть список</a></p>
       </section>
-      <section><h2><Radio size={17} aria-hidden="true" /> Активация</h2>
-        <strong>{data.wake_word.enabled ? data.wake_word.model.replaceAll("_", " ") : "Детектор отключён"}</strong>
-        <p>{activation ? `Последняя: ${time(activation.at)} · ${activation.source_name ?? sources[activation.source]}` : "Активаций ещё не было"}</p>
-      </section>
-      <section><h2><Database size={17} aria-hidden="true" /> Каталог Matter</h2>
-        <strong>{catalog.enabled === false ? "Отключён" : catalog.fresh ? "Синхронизирован" : catalog.last_success ? "Данные устарели" : "Ожидание синхронизации"}</strong>
-        {catalog.devices != null && <p>Устройств: {catalog.devices}</p>}
-        {!!catalog.rooms?.length && <p>Комнаты: {catalog.rooms.join(", ")}</p>}
-        {catalog.last_success && <p>Обновлён {time(catalog.last_success)}</p>}
-        {catalog.error && <p>Ошибка: {reason(catalog.error)}</p>}
-      </section>
-    </div>}
+    </div>
     <section className="journal-section" aria-labelledby="journal-title">
       <header className="journal-header">
         <h2 id="journal-title">Журнал команд</h2>
@@ -406,7 +423,7 @@ export default function VoiceView() {
         <label className="search journal-search">
           <Search size={16} aria-hidden="true" />
           <input type="search" aria-label="Поиск по журналу" placeholder="Фраза, устройство или комната"
-            value={query} onChange={event => { resetScroll(); setQuery(event.target.value); }} />
+            value={query} onChange={event => setQuery(event.target.value)} />
         </label>
         <button className="button secondary journal-filter-toggle" aria-expanded={filtersOpen} aria-controls="journal-filters"
           onClick={() => setFiltersOpen(open => !open)}>
@@ -415,21 +432,20 @@ export default function VoiceView() {
         </button>
         <div id="journal-filters" className="journal-filters" data-open={filtersOpen}>
           <label className="select-wrap">
-            <select aria-label="Разборщик" value={parser} onChange={event => { resetScroll(); setParser(event.target.value); }}>
+            <select aria-label="Разборщик" value={parser} onChange={event => setParser(event.target.value)}>
               <option value="">Все разборщики</option>
               {Object.entries(parsers).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
             <ChevronDown size={13} aria-hidden="true" />
           </label>
           <label className="select-wrap">
-            <select aria-label="Исход команды" value={outcome} onChange={event => { resetScroll(); setOutcome(event.target.value); }}>
+            <select aria-label="Исход команды" value={outcome} onChange={event => setOutcome(event.target.value)}>
               <option value="">Все исходы</option>
               {journalOutcomes.map(id => <option key={id} value={id}>{outcomes[id]}</option>)}
             </select>
             <ChevronDown size={13} aria-hidden="true" />
           </label>
           <button className="button secondary" disabled={!isFiltering} onClick={() => {
-            resetScroll();
             setQuery("");
             setParser("");
             setOutcome("");
@@ -441,8 +457,7 @@ export default function VoiceView() {
         <AudioLines size={24} aria-hidden="true" />
         <p>{allEntries?.length ? "По этим фильтрам ничего не найдено." : "Команд пока нет."}</p>
       </div>}
-      {!!entries.length && <ol ref={list} className="voice-journal" aria-label="История голосовых команд" tabIndex={0}
-        onScroll={(event) => { follow.current = event.currentTarget.scrollTop < 8; }}>
+      {!!entries.length && <ol ref={list} className="voice-journal" aria-label="История голосовых команд">
         {entries.map(entry => <Attempt key={entry.id} entry={entry} />)}
       </ol>}
     </section>

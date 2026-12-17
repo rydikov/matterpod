@@ -36,10 +36,11 @@ test("demo temperature light supports both controls and remembers values", async
   ]);
   await expect(brightness).toBeEnabled();
   await page.reload();
-  await expect(page.locator(".topbar-connection .demo-banner")).toHaveText("Деморежим", { useInnerText: true });
+  await expect(page.locator(".topbar-connection .demo-banner")).toHaveText("Виртуальные устройства");
   await expect(brightness).toHaveValue("100");
   await expect(temperature).toHaveValue("6500");
   await expect(card.getByRole("switch")).not.toBeChecked();
+  await expect(page.getByRole("article").getByText(/^(Включено|Выключено)$/)).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
@@ -51,9 +52,10 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto("/devices");
-  await expect(
-    page.locator(".topbar-connection").getByText("Деморежим · Устройства виртуальные", { exact: true }),
-  ).toBeVisible();
+  const demoBanner = page.locator(".topbar-connection .demo-banner");
+  await expect(demoBanner).toBeVisible();
+  await expect(demoBanner).toHaveText("Виртуальные устройства");
+  await expect(demoBanner.locator("svg")).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: "Орбитальный свет" }),
   ).toBeVisible();
@@ -107,14 +109,36 @@ test("desktop: commissioning, editing, two-browser sync and removal", async ({
   await expect(
     page.getByRole("switch", { name: "Тестовая лампа: Основной свет" }),
   ).toBeChecked();
-  await page.getByRole("button", { name: "Настроить Тестовая лампа" }).click();
-  await page
-    .getByRole("button", { name: "Удалить устройство", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Да, удалить", exact: true }).click();
+  const actions = page.getByRole("button", { name: "Действия устройства «Тестовая лампа»" });
+  const menu = page.getByRole("menu");
+  const edit = menu.getByRole("menuitem", { name: "Изменить" });
+  await actions.press("Enter");
+  await expect(edit).toBeFocused();
+  await edit.press("Enter");
+  const editor = page.getByRole("dialog", { name: "Настройки устройства" });
+  await expect(editor.getByRole("button", { name: /Удалить/ })).toHaveCount(0);
+  await editor.getByRole("combobox", { name: "Комната", exact: true }).fill("Лаборатория");
+  await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(editor).toBeHidden();
+  await expect(actions).toBeFocused();
+  await expect(second.getByRole("article").filter({ hasText: "Тестовая лампа" })).toContainText("Лаборатория");
+
+  const remove = menu.getByRole("menuitem", { name: "Удалить" });
+  const confirmation = page.getByRole("dialog", { name: "Удалить устройство" });
+  await actions.click();
+  await remove.click();
+  await expect(confirmation).toContainText("Тестовая лампа");
+  await confirmation.getByRole("button", { name: "Отмена" }).click();
+  await expect(actions).toBeFocused();
+  await expect(second.getByRole("heading", { name: "Тестовая лампа" })).toBeVisible();
+
+  await actions.click();
+  await remove.click();
+  await confirmation.getByRole("button", { name: "Да, удалить", exact: true }).click();
   await expect(
     second.getByRole("heading", { name: "Тестовая лампа" }),
   ).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Поиск устройств" })).toBeFocused();
   await second.close();
   expect(errors).toEqual([]);
 });
@@ -138,11 +162,10 @@ test("background operation survives closing the dialog and page reload", async (
   await expect(
     page.getByRole("heading", { name: "Новый свет", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Настроить Новый свет" }).click();
-  await page
-    .getByRole("button", { name: "Удалить устройство", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Да, удалить", exact: true }).click();
+  await page.getByRole("button", { name: "Действия устройства «Новый свет»" }).click();
+  await page.getByRole("menuitem", { name: "Удалить" }).click();
+  await page.getByRole("dialog", { name: "Удалить устройство" })
+    .getByRole("button", { name: "Да, удалить", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Новый свет", exact: true }),
   ).toHaveCount(0);
@@ -157,9 +180,15 @@ test("mobile: navigation, filters, offline state and pairing failure", async ({
   await expect(
     page.getByRole("heading", { name: "Орбитальный свет" }),
   ).toBeVisible();
+  const actions = page.getByRole("button", { name: "Действия устройства «Орбитальный свет»" });
+  await actions.click();
+  await expect(page.getByRole("menu").getByRole("menuitem")).toHaveCount(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
   );
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(actions).toBeFocused();
   await page.screenshot({
     path: testInfo.outputPath("mobile.png"),
     fullPage: true,
@@ -259,7 +288,7 @@ test("voice page shows the journal on mobile, survives reconnect and reload", as
   const cards = journal.getByRole("article");
   await expect(cards.first()).toHaveAccessibleName("«Хочу включить люстру»");
   await expect(cards.last()).toHaveAccessibleName(`«${phrase}»`);
-  await expect(journal).toHaveJSProperty("scrollTop", 0);
+  await expect(journal).toHaveCSS("overflow-y", "visible");
 
   await expect(page.getByText("GigaEdge · готова")).toBeVisible();
   const batch = attempt("Две лампы");

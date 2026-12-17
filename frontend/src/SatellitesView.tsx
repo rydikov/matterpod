@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Copy, Plus, Radio } from "lucide-react";
 import { api } from "./api";
-import { Badge, Modal, type Tone } from "./ui";
+import { Badge, CardActions, Modal, type Tone } from "./ui";
 
-type Satellite = {
+export type Satellite = {
   id: string;
   name: string;
   room: string;
@@ -37,9 +37,8 @@ function SatelliteStatus({ status, seenAt }: { status: Satellite["status"]; seen
   </span>;
 }
 
-function KeyField({ label, value }: { label?: string; value: string }) {
-  const input = useRef<HTMLTextAreaElement>(null);
-  const inputId = useId();
+function KeyValue({ label, value }: { label?: string; value: string }) {
+  const text = useRef<HTMLElement>(null);
   const [copied, setCopied] = useState("");
 
   async function copy() {
@@ -49,18 +48,32 @@ function KeyField({ label, value }: { label?: string; value: string }) {
         setCopied("Ключ скопирован.");
         return;
       } catch {
-        // HTTP panels on a LAN can still select and copy from the input.
+        // HTTP panels on a LAN can still copy from the selection.
       }
     }
-    input.current?.select();
-    setCopied(document.execCommand("copy") ? "Ключ скопирован." : "Скопируйте выделенный ключ вручную.");
+    const selection = window.getSelection();
+    if (selection && text.current) {
+      text.current.focus();
+      const range = document.createRange();
+      range.selectNodeContents(text.current);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    try {
+      if (document.execCommand("copy")) {
+        setCopied("Ключ скопирован.");
+        return;
+      }
+    } catch {
+      // Leave the selection in place for manual copying.
+    }
+    setCopied("Скопируйте выделенный ключ вручную.");
   }
 
-  return <div className="satellite-key">
-    {label && <label htmlFor={inputId}>{label}</label>}
+  return <div className="satellite-key" role="group" aria-label={label ?? "SATELLITE_KEY"}>
+    {label && <span className="satellite-key-label">{label}</span>}
     <div className="satellite-key-value">
-      <textarea id={inputId} aria-label={label ? undefined : "SATELLITE_KEY"} ref={input}
-        value={value} rows={2} readOnly spellCheck={false} />
+      <code className="satellite-key-text" ref={text} tabIndex={0}>{value}</code>
       <button className="icon-button" type="button" onClick={() => void copy()}
         aria-label="Копировать" title="Копировать SATELLITE_KEY"><Copy size={16} aria-hidden="true" /></button>
     </div>
@@ -71,7 +84,7 @@ function KeyField({ label, value }: { label?: string; value: string }) {
 function KeyDialog({ value, onClose }: { value: string; onClose: () => void }) {
   return <Modal title="Ключ сателлита" onClose={onClose}>
     <p>Скопируйте ключ в настройки ESP32.</p>
-    <KeyField label="Статический ключ" value={value} />
+    <KeyValue label="Статический ключ" value={value} />
     <div className="modal-actions">
       <button className="button primary" type="button" onClick={onClose}>Готово</button>
     </div>
@@ -99,19 +112,14 @@ function SatelliteKey({ id }: { id: string }) {
     <button className="button secondary" onClick={() => { setError(false); setAttempt(value => value + 1); }}>Повторить</button>
   </div>;
   if (key === undefined) return <p className="field-hint" role="status">Загрузка SATELLITE_KEY…</p>;
-  return <KeyField value={key} />;
+  return <KeyValue value={key} />;
 }
 
-export default function SatellitesView() {
+export function useSatelliteRegistry(showStatus: boolean) {
   const [data, setData] = useState<Registry | null>(null);
   const [connectionError, setConnectionError] = useState(false);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [name, setName] = useState("");
-  const [room, setRoom] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState("");
   const [version, setVersion] = useState(0);
-  const roomLabelId = useId();
+  const interval = showStatus ? 2000 : 10000;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -130,12 +138,28 @@ export default function SatellitesView() {
       } catch {
         if (!controller.signal.aborted) setConnectionError(true);
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(poll, 2000);
+        if (!controller.signal.aborted) timer = setTimeout(poll, interval);
       }
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [version]);
+  }, [interval, version]);
+
+  return { data, connectionError, refresh: () => setVersion(value => value + 1) };
+}
+
+export default function SatellitesView({ data, connectionError, refresh }: {
+  data: Registry | null;
+  connectionError: boolean;
+  refresh: () => void;
+}) {
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [name, setName] = useState("");
+  const [room, setRoom] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+  const addButton = useRef<HTMLButtonElement>(null);
+  const roomLabelId = useId();
 
   function open(next: Dialog) {
     setFormError("");
@@ -159,8 +183,9 @@ export default function SatellitesView() {
       } else {
         await api(`/satellites/${dialog.satellite.id}`, "DELETE");
         setDialog(null);
+        requestAnimationFrame(() => addButton.current?.focus());
       }
-      setVersion(value => value + 1);
+      refresh();
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Не удалось выполнить действие.");
     } finally {
@@ -174,7 +199,7 @@ export default function SatellitesView() {
   return <section aria-label="Сателлиты">
     {connectionError && <p role="status" className="connection-warning">Не удалось обновить список сателлитов.</p>}
     <div className="device-toolbar">
-      <button className="button primary" disabled={!rooms.length} onClick={() => open({ type: "create" })}>
+      <button ref={addButton} className="button primary" disabled={!rooms.length} onClick={() => open({ type: "create" })}>
         <Plus size={17} aria-hidden="true" /> Добавить сателлит
       </button>
       {data && !rooms.length && <p className="section-hint">Сначала назначьте комнату устройству Matter.</p>}
@@ -184,22 +209,21 @@ export default function SatellitesView() {
       <Radio size={24} aria-hidden="true" />
       <p>Сателлитов пока нет.</p>
     </div>}
-    <div className="device-grid">
+    <div className="device-grid satellite-grid">
       {data?.satellites.map(satellite => <article key={satellite.id} className="device-card satellite-card">
           <div className="satellite-header">
-            <div className="satellite-identity">
-              <span className="device-icon"><Radio size={18} aria-hidden="true" /></span>
-              <h2>{satellite.name}</h2>
+            <div className="satellite-heading">
+              <div className="satellite-identity">
+                <span className="device-icon"><Radio size={18} aria-hidden="true" /></span>
+                <h2>{satellite.name}</h2>
+              </div>
+              <SatelliteStatus status={satellite.status} seenAt={satellite.last_seen_at} />
             </div>
-            <SatelliteStatus status={satellite.status} seenAt={satellite.last_seen_at} />
+            <CardActions label={`Действия сателлита «${satellite.name}»`} onSelect={type => open({ type, satellite })} />
           </div>
           <p className="device-room">{satellite.room}</p>
           {!satellite.room_valid && <p className="satellite-room-warning">Комната недоступна. Выберите другую комнату для голосовых команд.</p>}
           <SatelliteKey id={satellite.id} />
-          <div className="inline-actions">
-            <button className="button secondary" onClick={() => open({ type: "edit", satellite })}>Изменить</button>
-            <button className="text-button danger-text" onClick={() => open({ type: "delete", satellite })}>Удалить</button>
-          </div>
         </article>)}
     </div>
     {dialog?.type === "key" && <KeyDialog value={dialog.key} onClose={close} />}
