@@ -180,7 +180,9 @@ function DeviceCard({
             <div className="device-channel" key={ep.id}>
               <div className="endpoint-control">
                 <div className="endpoint-label">
-                  {(!device.bridge_id || device.endpoints.length > 1 || ep.name !== device.name) && <span>{ep.name}</span>}
+                  {ep.on_off && device.endpoints.length === 1
+                    ? <span>Состояние</span>
+                    : (!device.bridge_id || device.endpoints.length > 1 || ep.name !== device.name) && <span>{ep.name}</span>}
                   {powerUnknown && <span id={powerStatusId} className="power-label">Неизвестно</span>}
                 </div>
                 {ep.on_off && (
