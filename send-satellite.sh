@@ -4,12 +4,15 @@ set -eu
 usage() {
     cat <<'EOF'
 Использование:
+  MATTERPOD_SATELLITE_KEY=… ./send-satellite.sh "Алиса, выключи свет" [request_id]
   MATTERPOD_SATELLITE_KEY=… ./send-satellite.sh command.wav [request_id]
   MATTERPOD_SATELLITE_KEY=… ./send-satellite.sh heartbeat
   MATTERPOD_SATELLITE_KEY=… ./send-satellite.sh watch
 
 MATTERPOD_URL по умолчанию — http://127.0.0.1:8080.
+Для генерации WAV из текста нужны macOS и Docker.
 После таймаута используйте тот же request_id с тем же WAV.
+Путь к сгенерированному WAV сохраняется в выводе скрипта.
 EOF
 }
 
@@ -55,8 +58,20 @@ fi
 
 if [ "$1" != "watch" ]; then
     case "$1" in
-        /*) wav=$1 ;;
-        *) wav=./$1 ;;
+        *.wav|*.WAV|/*|./*|../*) wav=$1 ;;
+        *)
+            if [ -f "$1" ]; then
+                wav=$1
+            else
+                generated_dir=$(mktemp -d "${TMPDIR:-/tmp}/matterpod-satellite.XXXXXX")
+                wav="$generated_dir/command.wav"
+                ./generate-wav.sh "$1" "$wav"
+            fi
+            ;;
+    esac
+    case "$wav" in
+        /*) ;;
+        *) wav=./$wav ;;
     esac
     if [ ! -f "$wav" ] || [ ! -r "$wav" ]; then
         printf 'Не удалось открыть WAV: %s\n' "$wav" >&2

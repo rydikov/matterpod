@@ -216,6 +216,8 @@ async def test_bridge_devices_migration_and_control(tmp_path, monkeypatch):
                     path, value = f"{endpoint}/6/0", args["command_name"] == "On"
                 elif args["cluster_id"] == 8:
                     path, value = f"{endpoint}/8/0", args["payload"]["level"]
+                    # DALI reports the closest physical brightness step.
+                    value = {152: 151, 251: 247, 102: 80}.get(value, value)
                 else:
                     assert args["cluster_id"] == 768
                     path, value = f"{endpoint}/768/7", args["payload"]["colorTemperatureMireds"]
@@ -294,6 +296,19 @@ async def test_bridge_devices_migration_and_control(tmp_path, monkeypatch):
                     assert sum(c["command"] == "read_attribute" and c["args"]["attribute_path"] == path
                                for c in commands) == 2
 
+                for brightness, actual in ((60, 151), (99, 247)):
+                    reply = await client.post("/api/devices/7:4/endpoints/4/light",
+                                              json={"setting": "brightness", "value": brightness})
+                    assert reply.status_code == 200
+                    assert reply.json()["endpoints"][0]["brightness"]["value"] == round(actual * 100 / 254)
+                    assert node["attributes"]["4/8/0"] == actual
+                with monkeypatch.context() as limits:
+                    limits.setattr("backend.app.adapters.CONFIRMATION_TIMEOUT_SECONDS", 0.15)
+                    reply = await client.post("/api/devices/7:4/endpoints/4/light",
+                                              json={"setting": "brightness", "value": 40})
+                assert reply.status_code == 504
+                assert (await client.get("/api/devices")).json()[1]["endpoints"][0]["brightness"]["value"] == 31
+
                 confirm_commands = False
                 with monkeypatch.context() as limits:
                     limits.setattr("backend.app.adapters.CONFIRMATION_TIMEOUT_SECONDS", 0.15)
@@ -301,7 +316,7 @@ async def test_bridge_devices_migration_and_control(tmp_path, monkeypatch):
                 assert reply.status_code == 504
                 assert "не подтвердило" in reply.json()["detail"]
                 assert node["attributes"]["4/6/0"] is False
-                assert sum(c["command"] == "device_command" for c in commands) == 4
+                assert sum(c["command"] == "device_command" for c in commands) == 7
                 confirm_commands = True
 
                 await sockets[-1].send_json({"event": "attribute_updated", "data": [7, "4/57/17", False]})
