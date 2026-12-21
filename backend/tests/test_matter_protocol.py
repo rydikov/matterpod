@@ -160,9 +160,10 @@ async def test_real_python_client_over_websocket(tmp_path, caplog):
         await runner.cleanup()
 
 
-async def test_bridge_devices_migration_and_control(tmp_path):
+async def test_bridge_devices_migration_and_control(tmp_path, monkeypatch):
     from matter_server.common.const import SCHEMA_VERSION
 
+    monkeypatch.setattr("backend.app.adapters.CONFIRMATION_POLL_SECONDS", 0.02)
     node = {
         "node_id": 7,
         "date_commissioned": "2026-12-01T10:00:00+00:00",
@@ -185,6 +186,8 @@ async def test_bridge_devices_migration_and_control(tmp_path):
     nodes = [node]
     sockets = []
     commands = []
+    pending_confirmation = {}
+    confirm_commands = True
 
     async def websocket(request):
         ws = web.WebSocketResponse()
@@ -216,11 +219,21 @@ async def test_bridge_devices_migration_and_control(tmp_path):
                 else:
                     assert args["cluster_id"] == 768
                     path, value = f"{endpoint}/768/7", args["payload"]["colorTemperatureMireds"]
-                node["attributes"][path] = value
-                await ws.send_json({"event": "attribute_updated", "data": [node["node_id"], path, value]})
+                if confirm_commands:
+                    # Simulate a bridge acknowledging the command immediately but
+                    # returning the old state until an MQTT report arrives.
+                    pending_confirmation[path] = (value, 2)
             elif name == "read_attribute":
                 assert args["node_id"] == node["node_id"]
                 path = args["attribute_path"]
+                if path in pending_confirmation:
+                    value, reads_left = pending_confirmation[path]
+                    if reads_left == 1:
+                        del pending_confirmation[path]
+                        node["attributes"][path] = value
+                        await ws.send_json({"event": "attribute_updated", "data": [node["node_id"], path, value]})
+                    else:
+                        pending_confirmation[path] = (value, reads_left - 1)
                 result = {path: node["attributes"][path]}
             elif name == "remove_node":
                 assert args["node_id"] == node["node_id"]
@@ -276,6 +289,20 @@ async def test_bridge_devices_migration_and_control(tmp_path):
                                               json={"setting": setting, "value": value})
                     assert reply.status_code == 200
                 assert node["attributes"]["3/768/7"] == 400 and node["attributes"]["4/8/0"] == 191
+                assert sum(c["command"] == "device_command" for c in commands) == 3
+                for path in ("3/6/0", "3/768/7", "4/8/0"):
+                    assert sum(c["command"] == "read_attribute" and c["args"]["attribute_path"] == path
+                               for c in commands) == 2
+
+                confirm_commands = False
+                with monkeypatch.context() as limits:
+                    limits.setattr("backend.app.adapters.CONFIRMATION_TIMEOUT_SECONDS", 0.15)
+                    reply = await client.post("/api/devices/7:4/endpoints/4/power", json={"on": True})
+                assert reply.status_code == 504
+                assert "не подтвердило" in reply.json()["detail"]
+                assert node["attributes"]["4/6/0"] is False
+                assert sum(c["command"] == "device_command" for c in commands) == 4
+                confirm_commands = True
 
                 await sockets[-1].send_json({"event": "attribute_updated", "data": [7, "4/57/17", False]})
                 await eventually(lambda: not svc.adapter.devices()[-1].available)

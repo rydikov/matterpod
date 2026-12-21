@@ -109,15 +109,6 @@ Docker Compose читает настройки из `.env` в корне про�
 - `MATTER_ENABLE_TEST_NET_DCL` — разрешение тестовых сертификатов. По умолчанию `false`.
 - `MATTER_LOG_LEVEL` — уровень журнала Matter-сервера. По умолчанию `critical`. Для диагностики используйте `info`.
 
-Для подключения моста с тестовыми сертификатами, например Wiren Board Matter Bridge, укажите в `.env` следующие значения.
-
-```dotenv
-MATTER_ENABLE_TEST_NET_DCL=true
-MATTER_LOG_LEVEL=info
-```
-
-Если Matter-сервер уже запущен, пересоздайте его контейнер после изменения `.env`. Данные подключённых устройств сохранятся.
-
 ```sh
 export VOICE_AUDIO_GID="$(getent group audio | cut -d: -f3)"
 docker compose -f compose.yaml -f voice/compose.microphone.yaml up -d --force-recreate matter-server

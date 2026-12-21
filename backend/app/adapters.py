@@ -15,6 +15,8 @@ LEVEL_CONTROL = 8
 COLOR_CONTROL = 0x300
 LIGHT_ATTRIBUTES = {LEVEL_CONTROL: (0, 2, 3), COLOR_CONTROL: (7, 8, 16395, 16396, 65532)}
 BRIDGED_BASIC_INFORMATION = 57
+CONFIRMATION_TIMEOUT_SECONDS = 4
+CONFIRMATION_POLL_SECONDS = 0.2
 
 
 @dataclass(frozen=True)
@@ -375,12 +377,8 @@ class RealMatterAdapter:
         node = self._target_node(client, node_id, endpoint)
         command = Clusters.OnOff.Commands.On() if on else Clusters.OnOff.Commands.Off()
         await client.send_device_command(node.node_id, endpoint, command, interaction_timeout_ms=10000)
-        path = f"{endpoint}/6/0"
-        values = await client.read_attribute(node.node_id, path)
-        if values.get(path) is not on:
-            raise AdapterError("Устройство не подтвердило новое состояние. Обновите данные.", 504, "command_unconfirmed")
-        node.update_attribute(path, values[path])
-        await self.changed()
+        await self._confirm_attribute(client, node, f"{endpoint}/6/0", on,
+                                      "Устройство не подтвердило новое состояние. Обновите данные.")
 
     async def set_light_setting(self, node_id: str, endpoint: int, setting: LightSettingName, value: int):
         from chip.clusters import Objects as Clusters
@@ -410,10 +408,25 @@ class RealMatterAdapter:
             )
             path = f"{endpoint}/768/7"
         await client.send_device_command(node.node_id, endpoint, command, interaction_timeout_ms=10000)
-        values = await client.read_attribute(node.node_id, path)
-        if matter_int(values.get(path), 1, 65279) != expected:
-            raise AdapterError("Устройство не подтвердило новое значение.", 504, "command_unconfirmed")
-        node.update_attribute(path, values[path])
+        await self._confirm_attribute(client, node, path, expected, "Устройство не подтвердило новое значение.")
+
+    async def _confirm_attribute(self, client, node, path: str, expected: bool | int, message: str):
+        # A bridge may acknowledge the command before its underlying device
+        # reports the requested state. Only repeat the read, never the command.
+        try:
+            async with asyncio.timeout(CONFIRMATION_TIMEOUT_SECONDS):
+                if is_bridge(node.node_data):
+                    await asyncio.sleep(CONFIRMATION_POLL_SECONDS)
+                while True:
+                    values = await client.read_attribute(node.node_id, path)
+                    value = values.get(path)
+                    matched = value is expected if isinstance(expected, bool) else matter_int(value, 1, 65279) == expected
+                    if matched:
+                        break
+                    await asyncio.sleep(CONFIRMATION_POLL_SECONDS)
+        except TimeoutError:
+            raise AdapterError(message, 504, "command_unconfirmed") from None
+        node.update_attribute(path, value)
         await self.changed()
 
     async def remove(self, node_id: str, *, bridge: bool = False):
