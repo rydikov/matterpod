@@ -73,6 +73,20 @@ test("bridge commissioning, independent cards and bridge removal", async ({ page
     await emitState();
   });
   await page.goto("/devices");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const originalViewport = page.viewportSize()!;
+  const connection = page.getByRole("img", { name: "На связи" });
+  const theme = page.locator(".theme-control");
+  await expect(connection).toBeVisible();
+  for (const width of [960, 390]) {
+    await page.setViewportSize({ width, height: 968 });
+    const dotBox = (await connection.boundingBox())!;
+    const themeBox = (await theme.boundingBox())!;
+    expect(Math.abs(dotBox.y + dotBox.height / 2 - themeBox.y - themeBox.height / 2)).toBeLessThan(1);
+    expect(dotBox.x + dotBox.width).toBeLessThan(themeBox.x);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.setViewportSize(originalViewport);
   await page.getByRole("button", { name: "Добавить устройство" }).click();
   await page.getByRole("textbox", { name: "Matter-код" }).fill("34970112332");
   await page.getByRole("button", { name: "Подключить", exact: true }).click();

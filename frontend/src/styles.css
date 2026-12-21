@@ -709,7 +709,7 @@ main > .connection-warning { margin-block-end: var(--space-6); }
   .voice-status-grid section:nth-child(n+3) { border-top: 1px solid var(--border); }
   .voice-action-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
   .voice-room { grid-column: 2; }
-  .topbar-inner {
+  .topbar-inner:has(.demo-banner, .topbar-status > .badge) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
