@@ -94,3 +94,33 @@ docker compose -f compose.yaml -f voice/compose.microphone.yaml up -d --build
 ```
 
 Откройте вкладку «Голос» по адресу `http://<IP-адрес Debian>:8080/voice`. Дождитесь готовности аудиомоделей и проверьте, что источником указан «Микрофон». Скажите «Алиса», сделайте короткую паузу и произнесите команду для подключённого устройства, например «Включи свет в гостиной». Результат появится в журнале команд.
+
+### Настройки Matter-сервера в .env
+
+Если файла `.env` ещё нет, создайте его из [шаблона](.env.example).
+
+```sh
+cp .env.example .env
+```
+
+Docker Compose читает настройки из `.env` в корне проекта.
+
+- `MATTER_INTERFACE` — сетевой интерфейс Matter, например `enp6s0`. Пустое значение включает автоматический выбор.
+- `MATTER_ENABLE_TEST_NET_DCL` — разрешение тестовых сертификатов. По умолчанию `false`.
+- `MATTER_LOG_LEVEL` — уровень журнала Matter-сервера. По умолчанию `critical`. Для диагностики используйте `info`.
+
+Для подключения моста с тестовыми сертификатами, например Wiren Board Matter Bridge, укажите в `.env` следующие значения.
+
+```dotenv
+MATTER_ENABLE_TEST_NET_DCL=true
+MATTER_LOG_LEVEL=info
+```
+
+Если Matter-сервер уже запущен, пересоздайте его контейнер после изменения `.env`. Данные подключённых устройств сохранятся.
+
+```sh
+export VOICE_AUDIO_GID="$(getent group audio | cut -d: -f3)"
+docker compose -f compose.yaml -f voice/compose.microphone.yaml up -d --force-recreate matter-server
+```
+
+Проверьте журнал Matter-сервера командой `docker logs --tail 100 matterpod-matter-server-1`.

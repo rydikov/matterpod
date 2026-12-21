@@ -21,6 +21,15 @@ from .storage import Storage
 POWER_TIMEOUT_SECONDS = 15
 logger = logging.getLogger("matterpod")
 
+COMMISSION_FAILURE_MESSAGES = {
+    "not-discovered": "Matter-сервер не обнаружил устройство. Проверьте сеть и откройте окно совместного доступа.",
+    "passcode-mismatch": "Устройство отклонило код подключения. Получите новый код и попробуйте ещё раз.",
+    "invalid-payload": "Matter-сервер не смог прочитать код подключения. Проверьте код.",
+    "attestation-rejected": "Matter-сервер отклонил сертификаты устройства. Проверьте журнал Matter-сервера.",
+    "timeout": "Время подключения истекло. Проверьте список устройств и доступность устройства в сети.",
+    "other": "Не удалось подтвердить подключение. Проверьте список устройств и журнал Matter-сервера.",
+}
+
 
 class Service:
     def __init__(self, storage: Storage, adapter: MatterAdapter, mode: str):
@@ -184,9 +193,14 @@ class Service:
             operation.state = "uncertain"
             operation.message = "Соединение прервано. После восстановления проверьте список устройств перед повторным добавлением."
         except Exception as exc:
-            logger.warning("Commissioning ended (%s)", type(exc).__name__)
+            reason = getattr(exc, "reason", None)
+            message = COMMISSION_FAILURE_MESSAGES.get(reason) if isinstance(reason, str) else None
+            if message is not None:
+                logger.warning("Commissioning ended (%s, %s)", type(exc).__name__, reason)
+            else:
+                logger.warning("Commissioning ended (%s)", type(exc).__name__)
             operation.state = "uncertain"
-            operation.message = "Не удалось подтвердить подключение. Проверьте список устройств, код и окно совместного доступа."
+            operation.message = message or "Не удалось подтвердить подключение. Проверьте список устройств, код и окно совместного доступа."
         finally:
             code = ""
             try:

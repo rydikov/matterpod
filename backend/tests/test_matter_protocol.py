@@ -13,7 +13,7 @@ async def eventually(predicate, timeout=5):
             await asyncio.sleep(0.02)
 
 
-async def test_real_python_client_over_websocket(tmp_path):
+async def test_real_python_client_over_websocket(tmp_path, caplog):
     """Exercise the installed OHF client, wire commands, events and reconnection."""
     from matter_server.common.const import SCHEMA_VERSION
 
@@ -34,6 +34,7 @@ async def test_real_python_client_over_websocket(tmp_path):
     commands = []
     nodes = []
     allow_connection = True
+    rejected_code = "12345678901"
 
     async def websocket(request):
         if not allow_connection:
@@ -56,6 +57,12 @@ async def test_real_python_client_over_websocket(tmp_path):
                 result = nodes
             elif name == "commission_with_code":
                 assert args["network_only"] is True
+                if args["code"] == rejected_code:
+                    await ws.send_json({
+                        "message_id": command["message_id"], "error_code": 1,
+                        "details": f"Attestation failed for {rejected_code}", "reason": "attestation-rejected",
+                    })
+                    continue
                 nodes.append(node)
                 await ws.send_json({"event": "node_added", "data": node})
                 result = node
@@ -101,6 +108,16 @@ async def test_real_python_client_over_websocket(tmp_path):
             await eventually(lambda: svc.adapter.connected)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
                 assert (await client.get("/api/devices")).json() == []
+                rejected = await client.post("/api/commission", json={"code": rejected_code})
+                assert rejected.status_code == 202
+                await eventually(lambda: not svc.jobs)
+                failure = (await client.get(f"/api/operations/{rejected.json()['id']}")).json()
+                assert failure["state"] == "uncertain"
+                assert "отклонил сертификаты" in failure["message"]
+                assert "attestation-rejected" in caplog.text
+                assert rejected_code not in caplog.text
+                assert rejected_code not in (await client.get("/api/state")).text
+
                 response = await client.post("/api/commission", json={"code": "34970112332"})
                 assert response.status_code == 202
                 await eventually(lambda: not svc.jobs)
