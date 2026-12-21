@@ -42,7 +42,8 @@ services:
       PORT: "5580"
       PRIMARY_INTERFACE: ${MATTER_INTERFACE:-}
       DISABLE_DASHBOARD: "true"
-      LOG_LEVEL: critical
+      ENABLE_TEST_NET_DCL: "${MATTER_ENABLE_TEST_NET_DCL:-false}"
+      LOG_LEVEL: ${MATTER_LOG_LEVEL:-critical}
     volumes:
       - matter-data:/data
 
