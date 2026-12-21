@@ -32,6 +32,7 @@ import "@fontsource-variable/inter";
 import "@fontsource/space-grotesk/latin-600.css";
 import {
   api,
+  type Bridge,
   type Device,
   type Endpoint,
   type LightSetting,
@@ -160,7 +161,8 @@ function DeviceCard({
           <h2><button className="device-title" onClick={() => onAction("edit")}>{device.name}</button></h2>
           <span>{kindLabels[kind]}</span>
         </div>
-        <CardActions label={`Действия устройства «${device.name}»`} canDelete={canControl} onSelect={onAction} />
+        <CardActions label={`Действия устройства «${device.name}»`} canDelete={canControl}
+          showDelete={!device.bridge_id} onSelect={onAction} />
       </div>
       <div className="device-meta">
         <span className="device-room">{device.room}</span>
@@ -178,7 +180,7 @@ function DeviceCard({
             <div className="device-channel" key={ep.id}>
               <div className="endpoint-control">
                 <div className="endpoint-label">
-                  <span>{ep.name}</span>
+                  {(!device.bridge_id || device.endpoints.length > 1 || ep.name !== device.name) && <span>{ep.name}</span>}
                   {powerUnknown && <span id={powerStatusId} className="power-label">Неизвестно</span>}
                 </div>
                 {ep.on_off && (
@@ -203,7 +205,10 @@ function DeviceCard({
           </div>
         )}
       </div>
-      <div className="card-footer">Узел <span>{device.id.padStart(3, "0")}</span></div>
+      <div className="card-footer">
+        Узел <span>{(device.bridge_id ?? device.id).padStart(3, "0")}</span>
+        {device.bridge_endpoint_id != null && <> · канал <span>{device.bridge_endpoint_id}</span></>}
+      </div>
     </article>
   );
 }
@@ -249,7 +254,8 @@ function DeviceEditor({
         <div>
           <strong>{device.product}</strong>
           <p>
-            {device.vendor} · Node {device.id}
+            {device.vendor} · Узел {device.bridge_id ?? device.id}
+            {device.bridge_endpoint_id != null && <> · канал {device.bridge_endpoint_id}</>}
           </p>
         </div>
         <Badge tone={device.available ? "success" : "warning"} dot>
@@ -317,8 +323,9 @@ function DeviceEditor({
   );
 }
 
-function DeviceRemoval({ device, connected, onClose, onRemoved }: {
-  device: Device;
+function ConnectionRemoval({ target, bridge = false, connected, onClose, onRemoved }: {
+  target: Pick<Device, "id" | "name">;
+  bridge?: boolean;
   connected: boolean;
   onClose: () => void;
   onRemoved: () => void;
@@ -332,7 +339,7 @@ function DeviceRemoval({ device, connected, onClose, onRemoved }: {
     setBusy(true);
     setError("");
     try {
-      await api(`/devices/${device.id}`, "DELETE");
+      await api(`/${bridge ? "bridges" : "devices"}/${target.id}`, "DELETE");
       onRemoved();
     } catch (e) {
       setError(message(e));
@@ -341,16 +348,41 @@ function DeviceRemoval({ device, connected, onClose, onRemoved }: {
     }
   }
 
-  return <Modal title="Удалить устройство" onClose={() => { if (!busy) onClose(); }}>
+  return <Modal title={bridge ? "Отключить мост" : "Удалить устройство"} onClose={() => { if (!busy) onClose(); }}>
     <form onSubmit={remove}>
-      <p>Удалить «{device.name}» из MatterPod? Подключения к другим экосистемам сохранятся.</p>
+      <p>{bridge
+        ? `Отключить «${target.name}»? Все устройства этого моста будут удалены из MatterPod. Подключения к другим экосистемам сохранятся.`
+        : `Удалить «${target.name}» из MatterPod? Подключения к другим экосистемам сохранятся.`}</p>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="modal-actions">
         <button type="button" className="button secondary" onClick={onClose} disabled={busy}>Отмена</button>
-        <button type="submit" className="button danger" disabled={busy || !connected}>Да, удалить</button>
+        <button type="submit" className="button danger" disabled={busy || !connected}>{bridge ? "Да, отключить" : "Да, удалить"}</button>
       </div>
     </form>
   </Modal>;
+}
+
+function BridgeConnections({ bridges, devices, connected, onRemove }: {
+  bridges: Bridge[];
+  devices: Device[];
+  connected: boolean;
+  onRemove: (id: string) => void;
+}) {
+  return <section className="bridge-section" aria-label="Мосты Matter">
+    <h2>Мосты Matter</h2>
+    <ul className="history-list">
+      {bridges.map(bridge => <li className="bridge-row" key={bridge.id}>
+        <div className="history-summary">
+          <strong>{bridge.name}</strong>
+          <p>Узел {bridge.id.padStart(3, "0")} · Устройств — {devices.filter(device => device.bridge_id === bridge.id).length}</p>
+        </div>
+        <Badge tone={bridge.available ? "success" : "warning"} dot>{bridge.available ? "В сети" : "Не в сети"}</Badge>
+        <button className="button secondary danger-text" disabled={!connected} onClick={() => onRemove(bridge.id)}>
+          Отключить
+        </button>
+      </li>)}
+    </ul>
+  </section>;
 }
 
 const demoMatterCode = "3497-011-2332";
@@ -360,12 +392,14 @@ function CommissionModal({
   operation,
   onOperation,
   onClose,
+  onDevices,
   onToast,
 }: {
   state: State;
   operation?: Operation;
   onOperation: (id: string) => void;
   onClose: () => void;
+  onDevices: () => void;
   onToast: (s: string) => void;
 }) {
   const [code, setCode] = useState("");
@@ -375,6 +409,7 @@ function CommissionModal({
   const [room, setRoom] = useState("Без комнаты");
   const [retry, setRetry] = useState(false);
   const active = retry ? undefined : operation;
+  const bridgeId = active?.bridge_id ?? state.bridges?.find(bridge => bridge.id === active?.device_id)?.id;
   const device = state.devices.find((d) => d.id === active?.device_id);
   useEffect(() => {
     if (device) {
@@ -428,11 +463,11 @@ function CommissionModal({
   }
   return (
     <Modal
-      title={step === 3 ? "Настройка устройства" : "Добавить устройство"}
+      title={step === 3 ? bridgeId ? "Мост подключён" : "Настройка устройства" : "Добавить устройство"}
       onClose={onClose}
     >
       <ol className="stepper" aria-label="Этапы подключения">
-        {["Matter-код", "Подключение", "Настройка"].map((label, index) => (
+        {["Matter-код", "Подключение", bridgeId ? "Готово" : "Настройка"].map((label, index) => (
           <li className={step > index + 1 ? "completed" : ""} aria-current={step === index + 1 ? "step" : undefined} key={label}>
             <span aria-hidden="true">{step > index + 1 ? <Check size={13} /> : index + 1}</span>
             {label}
@@ -550,7 +585,22 @@ function CommissionModal({
           )}
         </div>
       )}
-      {step === 3 && (
+      {step === 3 && bridgeId && (
+        <>
+          <div className="success-line">
+            <span><CheckCheck size={26} /></span>
+            <div>
+              <strong>{state.bridges?.find(bridge => bridge.id === bridgeId)?.name ?? "Мост Matter"}</strong>
+              <p>Устройств — {state.devices.filter(device => device.bridge_id === bridgeId).length}</p>
+            </div>
+          </div>
+          <p className="field-hint">Задайте название и комнату каждого устройства в разделе «Устройства».</p>
+          <div className="modal-actions">
+            <button className="button primary" onClick={onDevices}>К устройствам</button>
+          </div>
+        </>
+      )}
+      {step === 3 && !bridgeId && (
         <form onSubmit={save}>
           <div className="success-line">
             <span>
@@ -621,6 +671,7 @@ function App() {
     () => sessionStorage.getItem("matterpod-operation") || "",
   );
   const [deviceDialog, setDeviceDialog] = useState<{ id: string; action: CardAction } | null>(null);
+  const [bridgeDialogId, setBridgeDialogId] = useState<string | null>(null);
   const [system, setSystem] = useState(false);
   const [menu, setMenu] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -645,6 +696,7 @@ function App() {
       setMenu(false);
       setAdding(false);
       setDeviceDialog(null);
+      setBridgeDialogId(null);
       setSystem(false);
     };
     syncLocation();
@@ -691,6 +743,7 @@ function App() {
   }, [toast]);
 
   const devices = state?.devices || [];
+  const bridges = state?.bridges || [];
   const navCounts: Partial<Record<View, number>> = {
     devices: state?.devices.length,
     satellites: satelliteRegistry.data?.satellites.length,
@@ -709,6 +762,7 @@ function App() {
   const operation =
     state?.operations.find((o) => o.id === operationId) || pending;
   const dialogDevice = devices.find((device) => device.id === deviceDialog?.id);
+  const dialogBridge = bridges.find(bridge => bridge.id === bridgeDialogId);
   const filtered = devices.filter(
     (d) =>
       (room === "Все комнаты" || d.room === room) &&
@@ -995,41 +1049,46 @@ function App() {
             </>
           )}
           {view === "history" && (
-            <section className="history-section" aria-label="Попытки подключения">
-              <p className="section-hint">Последние 30 попыток подключения</p>
-              {!state ? (
-                <div className="empty-state" role="status">
-                  <LoaderCircle size={24} className="spin" aria-hidden="true" />
-                  <p>Загружаем подключения…</p>
-                </div>
-              ) : state.operations.length ? (
-                <ul className="history-list">
-                  {state.operations.map(operation => {
-                    const status = operationStatuses[operation.state];
-                    const name = devices.find(device => device.id === operation.device_id)?.name;
-                    return <li className="history-row" key={operation.id}>
-                      <div className="history-summary">
-                        {name && <strong>{name}</strong>}
-                        <p>{operation.message}</p>
-                      </div>
-                      <Badge tone={status.tone} dot>{status.label}</Badge>
-                      <time dateTime={operation.created_at}>{time(operation.created_at)}</time>
-                      {operation.state === "pending" && (
-                        <button className="button secondary" onClick={() => {
-                          setOperationId(operation.id);
-                          setAdding(true);
-                        }}>Открыть</button>
-                      )}
-                    </li>;
-                  })}
-                </ul>
-              ) : (
-                <div className="empty-state">
-                  <Activity size={26} aria-hidden="true" />
-                  <h3>Подключений пока нет</h3>
-                </div>
-              )}
-            </section>
+            <>
+              {bridges.length > 0 && <BridgeConnections bridges={bridges} devices={devices}
+                connected={connected} onRemove={setBridgeDialogId} />}
+              <section className="history-section" aria-label="Попытки подключения">
+                <p className="section-hint">Последние 30 попыток подключения</p>
+                {!state ? (
+                  <div className="empty-state" role="status">
+                    <LoaderCircle size={24} className="spin" aria-hidden="true" />
+                    <p>Загружаем подключения…</p>
+                  </div>
+                ) : state.operations.length ? (
+                  <ul className="history-list">
+                    {state.operations.map(operation => {
+                      const status = operationStatuses[operation.state];
+                      const name = devices.find(device => device.id === operation.device_id)?.name
+                        ?? bridges.find(bridge => bridge.id === (operation.bridge_id ?? operation.device_id))?.name;
+                      return <li className="history-row" key={operation.id}>
+                        <div className="history-summary">
+                          {name && <strong>{name}</strong>}
+                          <p>{operation.message}</p>
+                        </div>
+                        <Badge tone={status.tone} dot>{status.label}</Badge>
+                        <time dateTime={operation.created_at}>{time(operation.created_at)}</time>
+                        {operation.state === "pending" && (
+                          <button className="button secondary" onClick={() => {
+                            setOperationId(operation.id);
+                            setAdding(true);
+                          }}>Открыть</button>
+                        )}
+                      </li>;
+                    })}
+                  </ul>
+                ) : (
+                  <div className="empty-state">
+                    <Activity size={26} aria-hidden="true" />
+                    <h3>Подключений пока нет</h3>
+                  </div>
+                )}
+              </section>
+            </>
           )}
         </main>
       </div>
@@ -1067,6 +1126,10 @@ function App() {
             sessionStorage.setItem("matterpod-operation", id);
           }}
           onClose={() => setAdding(false)}
+          onDevices={() => {
+            setAdding(false);
+            navigate("devices");
+          }}
           onToast={notify}
         />
       )}
@@ -1080,15 +1143,28 @@ function App() {
         />
       )}
       {dialogDevice && deviceDialog?.action === "delete" && (
-        <DeviceRemoval
+        <ConnectionRemoval
           key={dialogDevice.id}
-          device={dialogDevice}
+          target={dialogDevice}
           connected={connected}
           onClose={() => setDeviceDialog(null)}
           onRemoved={() => {
             setDeviceDialog(current => current === deviceDialog ? null : current);
             notify("Устройство удалено из MatterPod");
             requestAnimationFrame(() => deviceSearch.current?.focus());
+          }}
+        />
+      )}
+      {dialogBridge && (
+        <ConnectionRemoval
+          key={dialogBridge.id}
+          target={dialogBridge}
+          bridge
+          connected={connected}
+          onClose={() => setBridgeDialogId(null)}
+          onRemoved={() => {
+            setBridgeDialogId(null);
+            notify("Мост отключён");
           }}
         />
       )}

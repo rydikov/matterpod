@@ -174,13 +174,29 @@ def create_app(*, data_dir: Path | None = None, mode: str | None = None, adapter
     async def remove(node_id: str):
         svc = service()
         svc.require_connection()
-        await svc.get_device(node_id)
+        device = await svc.get_device(node_id)
+        if device.bridge_id is not None or await svc.storage.bridge(node_id) is not None:
+            raise AdapterError("Отключите мост в разделе «Подключения».", 409, "bridge_device")
         try:
             await asyncio.wait_for(svc.adapter.remove(node_id), 30)
         except AdapterError:
             raise
         except (Exception, asyncio.CancelledError):
             raise AdapterError("Не удалось подтвердить удаление. Проверьте соединение и список устройств.", 504) from None
+        return {"removed": node_id}
+
+    @app.delete("/api/bridges/{node_id}")
+    async def remove_bridge(node_id: str):
+        svc = service()
+        svc.require_connection()
+        if await svc.storage.bridge(node_id) is None:
+            raise AdapterError("Мост не найден.", 404, "bridge_not_found")
+        try:
+            await asyncio.wait_for(svc.adapter.remove(node_id, bridge=True), 30)
+        except AdapterError:
+            raise
+        except (Exception, asyncio.CancelledError):
+            raise AdapterError("Не удалось подтвердить отключение моста. Проверьте соединение.", 504) from None
         return {"removed": node_id}
 
     @app.post("/api/commission", status_code=202)

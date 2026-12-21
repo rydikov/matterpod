@@ -42,6 +42,30 @@ async def test_hassil_first(setup):
     model.generate.assert_not_awaited()
 
 
+async def test_bridge_devices_have_independent_voice_targets(setup):
+    router, control, devices, model = setup
+    devices[:] = [
+        device("7:3", "Кухня", "Люстра", channel=3),
+        device("7:4", "Гостиная", "Торшер", channel=4),
+    ]
+    assert await control.refresh()
+    for phrase, room, handler, expected in [
+        ("включи свет", "Кухня", "hassil", ("7:3", 3, True)),
+        ("выключи свет в гостиной", "Кухня", "hassil", ("7:4", 4, False)),
+        ("пусть станет темно", "Гостиная", "gigaedge", ("7:4", 4, False)),
+    ]:
+        model.generate.return_value = [call(1, False)]
+        result = transcript(phrase)
+        result.intent_result = await router.parse(phrase, source_room=room)
+        assert result.intent_result.handler == handler
+        assert (await control.execute(result, source_room=room)).status == "confirmed"
+        node_id, endpoint, on = expected
+        control.call.assert_awaited_once_with("set_device_power", {
+            "device_id": node_id, "endpoint_id": endpoint, "on": on,
+        })
+        control.call.reset_mock()
+
+
 @pytest.mark.parametrize("text", [
     "Если станет темно, включи весь свет",
     "Пока горит торшер, выключи весь свет",

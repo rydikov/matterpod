@@ -31,6 +31,14 @@ class Device(BaseModel):
     product: str = "Устройство Matter"
     available: bool = False
     endpoints: list[Endpoint] = Field(default_factory=list)
+    bridge_id: str | None = None
+    bridge_endpoint_id: int | None = None
+
+
+class Bridge(BaseModel):
+    id: str
+    name: str
+    available: bool = False
 
 
 class DeviceEdit(BaseModel):
@@ -79,6 +87,7 @@ class Operation(BaseModel):
     state: Literal["pending", "succeeded", "failed", "uncertain"]
     message: str
     device_id: str | None = None
+    bridge_id: str | None = None
     created_at: str
 
 

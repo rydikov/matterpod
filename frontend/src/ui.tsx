@@ -20,10 +20,11 @@ export function Badge({
 
 export type CardAction = "edit" | "delete";
 
-export function CardActions({ label, onSelect, canDelete = true }: {
+export function CardActions({ label, onSelect, canDelete = true, showDelete = true }: {
   label: string;
   onSelect: (action: CardAction) => void;
   canDelete?: boolean;
+  showDelete?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const menuId = useId();
@@ -50,7 +51,7 @@ export function CardActions({ label, onSelect, canDelete = true }: {
   }
 
   function select(action: CardAction) {
-    if (action === "delete" && !canDelete) return;
+    if (action === "delete" && (!canDelete || !showDelete)) return;
     close();
     onSelect(action);
   }
@@ -86,8 +87,8 @@ export function CardActions({ label, onSelect, canDelete = true }: {
     {expanded && <div ref={menu} id={menuId} className="card-menu" role="menu" aria-label={label}
       onKeyDown={navigate}>
       <button className="button" type="button" role="menuitem" tabIndex={-1} onClick={() => select("edit")}>Изменить</button>
-      <button className="button danger-text" type="button" role="menuitem" tabIndex={-1}
-        aria-disabled={!canDelete || undefined} onClick={() => select("delete")}>Удалить</button>
+      {showDelete && <button className="button danger-text" type="button" role="menuitem" tabIndex={-1}
+        aria-disabled={!canDelete || undefined} onClick={() => select("delete")}>Удалить</button>}
     </div>}
   </div>;
 }

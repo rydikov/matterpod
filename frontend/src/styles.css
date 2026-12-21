@@ -471,6 +471,16 @@ main > .connection-warning { margin-block-end: var(--space-6); }
 .history-summary { min-width: 0; overflow-wrap: anywhere; }
 .history-summary p, .history-row time { color: var(--muted); font-size: 12px; }
 .history-row time { text-align: end; }
+.bridge-section { margin-bottom: var(--section-gap); }
+.bridge-section h2 { font-size: 18px; margin-bottom: var(--space-4); }
+.bridge-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--card-padding);
+}
+.bridge-row + .bridge-row { border-top: 1px solid var(--border); }
 
 .empty-state {
   display: grid;
@@ -753,6 +763,8 @@ main > .connection-warning { margin-block-end: var(--space-6); }
   .history-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); padding: var(--space-4); }
   .history-summary { grid-column: 1 / -1; }
   .history-row .button { justify-self: start; }
+  .bridge-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); padding: var(--space-4); }
+  .bridge-row .history-summary { grid-column: 1 / -1; }
   .modal { width: calc(100% - 20px); max-height: calc(100dvh - 20px); }
   .modal input { font-size: 16px; }
   .stepper { gap: 6px; }

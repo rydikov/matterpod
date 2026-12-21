@@ -2,10 +2,11 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Protocol
 
-from .models import AdapterError, Device, Endpoint, LightSetting, LightSettingName
+from .models import AdapterError, Bridge, Device, Endpoint, LightSetting, LightSettingName
 from .storage import Storage
 
 ChangeCallback = Callable[[], Awaitable[None]]
@@ -13,6 +14,13 @@ logger = logging.getLogger("matterpod.adapter")
 LEVEL_CONTROL = 8
 COLOR_CONTROL = 0x300
 LIGHT_ATTRIBUTES = {LEVEL_CONTROL: (0, 2, 3), COLOR_CONTROL: (7, 8, 16395, 16396, 65532)}
+BRIDGED_BASIC_INFORMATION = 57
+
+
+@dataclass(frozen=True)
+class CommissionedNode:
+    node_id: str
+    is_bridge: bool = False
 
 
 class MatterAdapter(Protocol):
@@ -20,10 +28,11 @@ class MatterAdapter(Protocol):
     async def start(self, changed: ChangeCallback) -> None: ...
     async def stop(self) -> None: ...
     def devices(self) -> list[Device]: ...
-    async def commission(self, code: str) -> str: ...
+    def bridges(self) -> list[Bridge]: ...
+    async def commission(self, code: str) -> CommissionedNode: ...
     async def power(self, node_id: str, endpoint: int, on: bool) -> None: ...
     async def set_light_setting(self, node_id: str, endpoint: int, setting: LightSettingName, value: int) -> None: ...
-    async def remove(self, node_id: str) -> None: ...
+    async def remove(self, node_id: str, *, bridge: bool = False) -> None: ...
 
 
 class DemoAdapter:
@@ -69,6 +78,9 @@ class DemoAdapter:
     def devices(self):
         return list(self.nodes.values())
 
+    def bridges(self):
+        return []
+
     async def _persist(self):
         await self.storage.set_setting("demo_nodes", [d.model_dump() for d in self.nodes.values()])
         await self.changed()
@@ -84,7 +96,7 @@ class DemoAdapter:
         self.nodes[node_id] = Device(id=node_id, name="Новый свет", available=True, vendor="MatterPod", product="Demo Light",
                                     endpoints=[Endpoint(id=3, name="Основной свет", kind="light", on_off=True, power=False)])
         await self._persist()
-        return node_id
+        return CommissionedNode(node_id)
 
     async def power(self, node_id: str, endpoint: int, on: bool):
         await asyncio.sleep(self.delay / 3)
@@ -99,7 +111,9 @@ class DemoAdapter:
         getattr(channel, setting).value = value
         await self._persist()
 
-    async def remove(self, node_id: str):
+    async def remove(self, node_id: str, *, bridge: bool = False):
+        if bridge:
+            raise AdapterError("Мост не найден.", 404, "bridge_not_found")
         await asyncio.sleep(self.delay / 3)
         self.nodes.pop(node_id, None)
         await self._persist()
@@ -162,6 +176,49 @@ def normalize_node(data: Any) -> Device:
                   available=data.available, endpoints=endpoints)
 
 
+def is_bridge(data):
+    # Some bridges omit the server's is_bridge flag but expose Bridged Device
+    # Basic Information on their application endpoints.
+    return data.is_bridge or any(
+        path.split("/")[1] == str(BRIDGED_BASIC_INFORMATION)
+        for path in data.attributes
+    )
+
+
+def bridge_root(node, endpoint_id):
+    parent = node.get_compose_parent(endpoint_id)
+    return parent.endpoint_id if parent is not None else endpoint_id
+
+
+def bridge_available(node, root_id):
+    root = node.endpoints[root_id]
+    reachable = None
+    if root.has_attribute(BRIDGED_BASIC_INFORMATION, 17):
+        reachable = root.get_attribute_value(BRIDGED_BASIC_INFORMATION, 17)
+    return node.available and reachable is not False
+
+
+def split_bridge(node, device):
+    """Group functional endpoints by the SDK's composition hierarchy."""
+    groups: dict[int, list[Endpoint]] = {}
+    for endpoint in device.endpoints:
+        root_id = bridge_root(node, endpoint.id)
+        groups.setdefault(root_id, []).append(endpoint)
+    result = []
+    for root_id, endpoints in groups.items():
+        root = node.endpoints[root_id]
+        label = root.get_attribute_value(BRIDGED_BASIC_INFORMATION, 5)
+        product = root.get_attribute_value(BRIDGED_BASIC_INFORMATION, 3)
+        vendor = root.get_attribute_value(BRIDGED_BASIC_INFORMATION, 1)
+        name = label or product or endpoints[0].name
+        result.append(Device(
+            id=f"{device.id}:{root_id}", name=name, vendor=vendor or device.vendor,
+            product=product or device.product, available=bridge_available(node, root_id),
+            endpoints=endpoints, bridge_id=device.id, bridge_endpoint_id=root_id,
+        ))
+    return result
+
+
 class RealMatterAdapter:
     connected = False
 
@@ -198,12 +255,28 @@ class RealMatterAdapter:
                                 # The SDK supplies zero defaults for both attributes even when absent.
                                 continue
                             attrs[f"{prefix}/{cluster_id}/{attribute}"] = endpoint.get_attribute_value(cluster_id, attribute)
-                if endpoint.has_cluster(57):
-                    attrs[f"{prefix}/57/5"] = endpoint.get_attribute_value(57, 5)
+                if endpoint.has_cluster(BRIDGED_BASIC_INFORMATION):
+                    attrs[f"{prefix}/57/5"] = endpoint.get_attribute_value(BRIDGED_BASIC_INFORMATION, 5)
                 if endpoint_id == 0:
                     for attribute in (1, 3, 5):
                         attrs[f"0/40/{attribute}"] = endpoint.get_attribute_value(40, attribute)
-            result.append(normalize_node(SimpleNamespace(node_id=node.node_id, available=node.available, attributes=attrs)))
+            device = normalize_node(SimpleNamespace(node_id=node.node_id, available=node.available, attributes=attrs))
+            if is_bridge(node.node_data):
+                result.extend(split_bridge(node, device))
+            else:
+                result.append(device)
+        return result
+
+    def bridges(self):
+        if not self.client:
+            return []
+        result = []
+        for node in self.client.get_nodes():
+            if not is_bridge(node.node_data):
+                continue
+            info = node.device_info
+            name = (info.nodeLabel or info.productName) if info is not None else None
+            result.append(Bridge(id=str(node.node_id), name=name or f"Matter {node.node_id}", available=node.available))
         return result
 
     def _event(self, event, data):
@@ -280,26 +353,40 @@ class RealMatterAdapter:
     async def commission(self, code: str):
         result = await self._client().commission_with_code(code, network_only=True)
         await self.changed()
-        return str(result.node_id)
+        return CommissionedNode(str(result.node_id), is_bridge(result))
+
+    def _target_node(self, client, device_id: str, endpoint: int):
+        node_id, separator, _ = device_id.partition(":")
+        node = client.get_node(int(node_id))
+        if is_bridge(node.node_data):
+            if endpoint not in node.endpoints:
+                raise AdapterError("Канал устройства больше недоступен.", 409, "device_unavailable")
+            root_id = bridge_root(node, endpoint)
+            if device_id != f"{node_id}:{root_id}" or not bridge_available(node, root_id):
+                raise AdapterError("Устройство моста недоступно. Обновите список устройств.", 409, "device_unavailable")
+        elif separator:
+            raise AdapterError("Устройство моста больше недоступно.", 409, "device_unavailable")
+        return node
 
     async def power(self, node_id: str, endpoint: int, on: bool):
         from chip.clusters import Objects as Clusters
 
         client = self._client()
+        node = self._target_node(client, node_id, endpoint)
         command = Clusters.OnOff.Commands.On() if on else Clusters.OnOff.Commands.Off()
-        await client.send_device_command(int(node_id), endpoint, command, interaction_timeout_ms=10000)
+        await client.send_device_command(node.node_id, endpoint, command, interaction_timeout_ms=10000)
         path = f"{endpoint}/6/0"
-        values = await client.read_attribute(int(node_id), path)
+        values = await client.read_attribute(node.node_id, path)
         if values.get(path) is not on:
             raise AdapterError("Устройство не подтвердило новое состояние. Обновите данные.", 504, "command_unconfirmed")
-        client.get_node(int(node_id)).update_attribute(path, values[path])
+        node.update_attribute(path, values[path])
         await self.changed()
 
     async def set_light_setting(self, node_id: str, endpoint: int, setting: LightSettingName, value: int):
         from chip.clusters import Objects as Clusters
 
         client = self._client()
-        node = client.get_node(int(node_id))
+        node = self._target_node(client, node_id, endpoint)
         channel = node.endpoints[endpoint]
         if setting == "brightness":
             low = matter_int(channel.get_attribute_value(LEVEL_CONTROL, 2), 1, 254) or 1
@@ -322,13 +409,19 @@ class RealMatterAdapter:
                 colorTemperatureMireds=expected, transitionTime=0, optionsMask=execute_if_off, optionsOverride=execute_if_off,
             )
             path = f"{endpoint}/768/7"
-        await client.send_device_command(int(node_id), endpoint, command, interaction_timeout_ms=10000)
-        values = await client.read_attribute(int(node_id), path)
+        await client.send_device_command(node.node_id, endpoint, command, interaction_timeout_ms=10000)
+        values = await client.read_attribute(node.node_id, path)
         if matter_int(values.get(path), 1, 65279) != expected:
             raise AdapterError("Устройство не подтвердило новое значение.", 504, "command_unconfirmed")
         node.update_attribute(path, values[path])
         await self.changed()
 
-    async def remove(self, node_id: str):
-        await self._client().remove_node(int(node_id))
+    async def remove(self, node_id: str, *, bridge: bool = False):
+        if ":" in node_id:
+            raise AdapterError("Отключите мост в разделе «Подключения».", 409, "bridge_device")
+        client = self._client()
+        node = client.get_node(int(node_id))
+        if is_bridge(node.node_data) != bridge:
+            raise AdapterError("Мост можно отключить в разделе «Подключения».", 409, "bridge_device")
+        await client.remove_node(node.node_id)
         await self.changed()

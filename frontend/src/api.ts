@@ -18,17 +18,26 @@ export type Device = {
   product: string;
   available: boolean;
   endpoints: Endpoint[];
+  bridge_id?: string | null;
+  bridge_endpoint_id?: number | null;
+};
+export type Bridge = {
+  id: string;
+  name: string;
+  available: boolean;
 };
 export type Operation = {
   id: string;
   state: "pending" | "succeeded" | "failed" | "uncertain";
   message: string;
   device_id: string | null;
+  bridge_id?: string | null;
   created_at: string;
 };
 export type State = {
   status: { mode: "real" | "demo"; connected: boolean; name: string };
   devices: Device[];
+  bridges?: Bridge[];
   operations: Operation[];
 };
 

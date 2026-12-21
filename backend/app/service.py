@@ -43,9 +43,11 @@ class Service:
         self._power_locks: dict[tuple[str, int], asyncio.Lock] = {}
 
     async def snapshot(self):
+        devices, bridges = await self.storage.catalog(self.adapter.connected)
         return {
             "status": {"mode": self.mode, "connected": self.adapter.connected, "name": "MatterPod"},
-            "devices": [d.model_dump() for d in await self.storage.devices(self.adapter.connected)],
+            "devices": [d.model_dump() for d in devices],
+            "bridges": [bridge.model_dump() for bridge in bridges],
             "operations": [o.model_dump() for o in await self.storage.operations()],
         }
 
@@ -61,7 +63,7 @@ class Service:
     async def changed(self):
         async with self.lock:
             if self.adapter.connected:
-                await self.storage.sync(self.adapter.devices())
+                await self.storage.sync(self.adapter.devices(), self.adapter.bridges())
             await self.publish()
 
     async def get_device(self, node_id: str) -> Device:
@@ -183,9 +185,14 @@ class Service:
 
     async def commission(self, operation: Operation, code: str):
         try:
-            operation.device_id = await asyncio.wait_for(self.adapter.commission(code), 210)
+            node = await asyncio.wait_for(self.adapter.commission(code), 210)
             operation.state = "succeeded"
-            operation.message = "Устройство подключено. Задайте название и комнату."
+            if node.is_bridge:
+                operation.bridge_id = node.node_id
+                operation.message = "Мост подключён. Задайте названия и комнаты устройств в разделе «Устройства»."
+            else:
+                operation.device_id = node.node_id
+                operation.message = "Устройство подключено. Задайте название и комнату."
         except AdapterError as exc:
             operation.state = "failed"
             operation.message = exc.message
