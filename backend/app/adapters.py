@@ -17,6 +17,9 @@ LIGHT_ATTRIBUTES = {LEVEL_CONTROL: (0, 2, 3), COLOR_CONTROL: (7, 8, 16395, 16396
 BRIDGED_BASIC_INFORMATION = 57
 CONFIRMATION_TIMEOUT_SECONDS = 4
 CONFIRMATION_POLL_SECONDS = 0.2
+# DALI's discrete logarithmic levels can differ by up to four Matter levels
+# after converting an integer percentage to the nearest physical level.
+BRIDGED_BRIGHTNESS_TOLERANCE_LEVELS = 4
 
 
 @dataclass(frozen=True)
@@ -396,6 +399,8 @@ class RealMatterAdapter:
                 level=expected, transitionTime=0, optionsMask=execute_if_off, optionsOverride=execute_if_off,
             )
             path = f"{endpoint}/8/0"
+            tolerance = BRIDGED_BRIGHTNESS_TOLERANCE_LEVELS if is_bridge(node.node_data) else 0
+            maximum = 254
         else:
             cool = matter_int(channel.get_attribute_value(COLOR_CONTROL, 16395), 1, 65279)
             warm = matter_int(channel.get_attribute_value(COLOR_CONTROL, 16396), 1, 65279)
@@ -407,12 +412,18 @@ class RealMatterAdapter:
                 colorTemperatureMireds=expected, transitionTime=0, optionsMask=execute_if_off, optionsOverride=execute_if_off,
             )
             path = f"{endpoint}/768/7"
+            tolerance = 0
+            maximum = 65279
         await client.send_device_command(node.node_id, endpoint, command, interaction_timeout_ms=10000)
-        await self._confirm_attribute(client, node, path, expected, "Устройство не подтвердило новое значение.")
+        await self._confirm_attribute(client, node, path, expected, "Устройство не подтвердило новое значение.",
+                                      tolerance=tolerance, maximum=maximum)
 
-    async def _confirm_attribute(self, client, node, path: str, expected: bool | int, message: str):
+    async def _confirm_attribute(self, client, node, path: str, expected: bool | int, message: str,
+                                 *, tolerance: int = 0, maximum: int = 65279):
         # A bridge may acknowledge the command before its underlying device
         # reports the requested state. Only repeat the read, never the command.
+        observed = False
+        confirmed = False
         try:
             async with asyncio.timeout(CONFIRMATION_TIMEOUT_SECONDS):
                 if is_bridge(node.node_data):
@@ -420,14 +431,25 @@ class RealMatterAdapter:
                 while True:
                     values = await client.read_attribute(node.node_id, path)
                     value = values.get(path)
-                    matched = value is expected if isinstance(expected, bool) else matter_int(value, 1, 65279) == expected
+                    if isinstance(expected, bool):
+                        actual = value if isinstance(value, bool) else None
+                        matched = actual is expected
+                    else:
+                        actual = matter_int(value, 1, maximum)
+                        matched = actual is not None and abs(actual - expected) <= tolerance
+                    if actual is not None:
+                        node.update_attribute(path, actual)
+                        observed = True
                     if matched:
+                        confirmed = True
                         break
                     await asyncio.sleep(CONFIRMATION_POLL_SECONDS)
         except TimeoutError:
-            raise AdapterError(message, 504, "command_unconfirmed") from None
-        node.update_attribute(path, value)
-        await self.changed()
+            pass
+        if observed:
+            await self.changed()
+        if not confirmed:
+            raise AdapterError(message, 504, "command_unconfirmed")
 
     async def remove(self, node_id: str, *, bridge: bool = False):
         if ":" in node_id:
