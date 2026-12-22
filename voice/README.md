@@ -191,7 +191,7 @@ GigaAM преобразует речь в текст. Затем Hassil пров
    export VOICE_AUDIO_GID="$(getent group audio | cut -d: -f3)"
    ```
 
-5. Если микрофонов несколько, найдите нужное имя в списке PortAudio.
+5. Найдите имя или номер вашего микрофона в списке PortAudio.
 
    ```sh
    docker compose -f compose.yaml -f voice/compose.microphone.yaml run --rm voice python -m voice --list-devices

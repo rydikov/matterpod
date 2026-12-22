@@ -5,7 +5,8 @@ audio:
   channels: 1
   format: s16le
   frame_duration_ms: 20
-  microphone_device: null
+  # Укажите имя или номер микрофона вашего устройства из списка PortAudio (см. voice/README.md).
+  microphone_device: "HDA Intel PCH: ALC897 Analog (hw:0,0)"
   speaker_device: default
   capture_sample_rate: 48000
   capture_channels: 1
