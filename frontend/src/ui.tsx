@@ -18,6 +18,24 @@ export function Badge({
   </span>;
 }
 
+export function CardStatus({ label, tone, details }: {
+  label: string;
+  tone: Tone;
+  details?: ReactNode;
+}) {
+  const tooltipId = useId();
+  return <span className={`card-status tone-${tone}`}>
+    <span className="card-status-indicator" role="img" aria-label={label}
+      tabIndex={0} aria-describedby={details ? tooltipId : undefined}>
+      <span className="status-dot" aria-hidden="true" />
+    </span>
+    <span className="card-status-tooltip" id={tooltipId} role="tooltip">
+      {label}
+      {details}
+    </span>
+  </span>;
+}
+
 export type CardAction = "edit" | "delete";
 
 export function CardActions({ label, onSelect, canDelete = true, showDelete = true }: {

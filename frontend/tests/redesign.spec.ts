@@ -220,16 +220,24 @@ test("capture all sections in light and dark themes on desktop and mobile", asyn
   await page.route("**/api/voice/overview", route => route.fulfill({ json: overview([
     entry(86, "Включи орбитальный свет"), roomEntry, recent,
   ]) }));
+  const satellites = ["online", "offline", "pending"].map((status, index) => ({
+    id: String(index), name: `Демо-сателлит ${index + 1}`, room: "Кухня", status,
+    room_valid: true, last_seen_at: status === "pending" ? null : "2026-12-07T14:25:00Z",
+  }));
+  await page.route("**/api/satellites", route => route.fulfill({ json: { rooms: ["Кухня"], satellites } }));
+  await page.route("**/api/satellites/*/key", route => route.fulfill({ json: { static_key: "a".repeat(43) } }));
   const sections = [
     { slug: "voice", title: "Голос" },
     { slug: "devices", title: "Устройства" },
+    { slug: "satellites", title: "Сателлиты" },
     { slug: "history", title: "Журнал подключений" },
   ];
   await page.emulateMedia({ reducedMotion: "reduce" });
-  for (const [width, height] of [[1440, 1000], [390, 844]]) {
+  for (const [width, height] of [[1920, 1080], [1440, 1000], [390, 844], [320, 844]]) {
     await page.setViewportSize({ width, height });
     for (const theme of ["light", "dark"]) {
       for (const { slug, title } of sections) {
+        if ((width === 320 || width === 1920) && slug !== "devices" && slug !== "satellites") continue;
         await page.goto(`/${slug}`);
         await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
         await page.getByRole("combobox", { name: "Цветовая тема" }).selectOption(theme);
@@ -238,7 +246,80 @@ test("capture all sections in light and dark themes on desktop and mobile", asyn
         await expect(connection.getByRole("img", { name: "На связи" })).toBeVisible();
         await expect(connection).toHaveText("");
         if (slug === "voice") await expect(page.getByText("Алиса, включи свет в гостиной", { exact: false })).toBeVisible();
-        if (slug === "devices") await expect(page.getByRole("heading", { name: "Орбитальный свет" })).toBeVisible();
+        if (slug === "devices") {
+          await expect(page.getByRole("region", { name: "Состояние устройств" })).toHaveCount(0);
+          const lamp = page.getByRole("article").filter({
+            has: page.getByRole("heading", { name: "Орбитальный свет", exact: true }),
+          });
+          await expect(lamp.locator(".card-top .device-room")).toHaveText("Гостиная");
+          await expect(lamp.getByText("Освещение", { exact: true })).toHaveCount(0);
+          const icon = lamp.locator(".device-icon");
+          await expect(icon).toHaveCSS("height", "46px");
+          await expect(lamp.locator(".device-identity")).toHaveCSS("gap", "16px");
+          await expect(icon).toHaveCSS("color", theme === "dark" ? "rgb(217, 164, 65)" : "rgb(103, 66, 150)");
+          if (width === 1440) {
+            const iconBox = (await icon.boundingBox())!;
+            const nameBox = (await lamp.locator(".device-name").boundingBox())!;
+            expect(Math.abs(iconBox.height - nameBox.height)).toBeLessThan(1);
+          }
+          const outlet = page.getByRole("article").filter({
+            has: page.getByRole("heading", { name: "Рабочая станция", exact: true }),
+          });
+          await expect(outlet.locator(".device-icon")).toHaveCSS("color",
+            theme === "dark" ? "rgb(161, 165, 174)" : "rgb(98, 89, 112)");
+          const indicator = lamp.getByRole("img", { name: "В сети" });
+          await expect(indicator).toBeVisible();
+          await expect(indicator.locator(".status-dot")).toHaveCSS("background-color",
+            theme === "dark" ? "rgb(100, 198, 156)" : "rgb(38, 95, 69)");
+          await expect(lamp.locator(".card-top .badge")).toHaveCount(0);
+          const status = (await indicator.locator(".status-dot").boundingBox())!;
+          const card = (await lamp.boundingBox())!;
+          const actions = (await lamp.locator(".card-actions").boundingBox())!;
+          expect(Math.abs(status.y + status.height / 2 - card.y - 15)).toBeLessThan(1);
+          expect(Math.abs(card.x + card.width - status.x - status.width / 2 - 15)).toBeLessThan(1);
+          expect(status.y + status.height).toBeLessThan(actions.y);
+          await expect(lamp.locator(".card-controls")).toHaveCSS("border-top-width", "0px");
+          const sensor = page.getByRole("article").filter({
+            has: page.getByRole("heading", { name: "Климатический сенсор", exact: true }),
+          });
+          await expect(sensor.getByRole("img", { name: "Не в сети" }).locator(".status-dot")).toHaveCSS(
+            "background-color", theme === "dark" ? "rgb(217, 164, 65)" : "rgb(128, 73, 19)");
+          await expect(sensor.locator(".device-icon")).toHaveCSS("color",
+            theme === "dark" ? "rgb(217, 164, 65)" : "rgb(128, 73, 19)");
+          if (width === 320) {
+            await page.evaluate(() => document.fonts.ready);
+            const lines = await sensor.locator(".device-title").evaluate(element => {
+              const range = document.createRange();
+              range.setStart(element.firstChild!, 0);
+              range.setEnd(element.firstChild!, "Климатический".length);
+              return range.getClientRects().length;
+            });
+            expect(lines).toBe(1);
+          }
+          const columns = await lamp.evaluate(element =>
+            getComputedStyle(element.parentElement!).gridTemplateColumns.split(" ").length);
+          expect(columns).toBe(width === 1920 ? 4 : width === 1440 ? 3 : 1);
+        }
+        if (slug === "satellites") {
+          await expect(page.locator(".satellite-key-text")).toHaveCount(3);
+          await expect(page.locator(".satellite-header .badge")).toHaveCount(0);
+          const columns = await page.locator(".satellite-card").first().evaluate(element =>
+            getComputedStyle(element.parentElement!).gridTemplateColumns.split(" ").length);
+          expect(columns).toBe(width === 1920 ? 3 : width === 1440 ? 2 : 1);
+          const satellite = page.locator(".satellite-card").first();
+          const card = (await satellite.boundingBox())!;
+          const status = (await satellite.locator(".card-status .status-dot").boundingBox())!;
+          expect(Math.abs(status.y + status.height / 2 - card.y - 15)).toBeLessThan(1);
+          expect(Math.abs(card.x + card.width - status.x - status.width / 2 - 15)).toBeLessThan(1);
+          for (const [label, darkColor, lightColor] of [
+            ["В сети", "rgb(100, 198, 156)", "rgb(38, 95, 69)"],
+            ["Не в сети", "rgb(217, 164, 65)", "rgb(128, 73, 19)"],
+            ["Ожидает подключения", "rgb(161, 165, 174)", "rgb(98, 89, 112)"],
+          ]) {
+            await expect(page.getByRole("img", { name: label, exact: true }).locator(".status-dot"))
+              .toHaveCSS("background-color", theme === "dark" ? darkColor : lightColor);
+          }
+        }
         if (slug === "history") await expect(page.getByText("Ошибка подключения", { exact: true }).first()).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
         await page.screenshot({ path: testInfo.outputPath(`${slug}-${theme}-${width}.png`), fullPage: true });

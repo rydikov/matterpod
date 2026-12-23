@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Copy, Plus, Radio } from "lucide-react";
 import { api } from "./api";
-import { Badge, CardActions, Modal, type Tone } from "./ui";
+import { CardActions, CardStatus, Modal, type Tone } from "./ui";
 
 export type Satellite = {
   id: string;
@@ -26,15 +26,12 @@ const heartbeatTime = new Intl.DateTimeFormat("ru-RU", {
 });
 
 function SatelliteStatus({ status, seenAt }: { status: Satellite["status"]; seenAt: string | null }) {
-  const tooltipId = useId();
   const { text, tone } = statusInfo[status];
-  return <span className="satellite-status" tabIndex={seenAt ? 0 : undefined}
-    aria-describedby={seenAt ? tooltipId : undefined}>
-    <Badge tone={tone} dot>{text}</Badge>
-    {seenAt && <time id={tooltipId} role="tooltip" dateTime={seenAt}>
+  return <CardStatus label={text} tone={tone} details={
+    seenAt && <time dateTime={seenAt}>
       {heartbeatTime.format(new Date(seenAt)).replace(",", "")}
-    </time>}
-  </span>;
+    </time>
+  } />;
 }
 
 function KeyValue({ label, value }: { label?: string; value: string }) {
@@ -209,16 +206,14 @@ export default function SatellitesView({ data, connectionError, refresh }: {
       <Radio size={24} aria-hidden="true" />
       <p>Сателлитов пока нет.</p>
     </div>}
-    <div className="device-grid satellite-grid">
+    <div className="device-grid">
       {data?.satellites.map(satellite => <article key={satellite.id} className="device-card satellite-card">
           <div className="satellite-header">
-            <div className="satellite-heading">
-              <div className="satellite-identity">
-                <span className="device-icon"><Radio size={18} aria-hidden="true" /></span>
-                <h2>{satellite.name}</h2>
-              </div>
-              <SatelliteStatus status={satellite.status} seenAt={satellite.last_seen_at} />
+            <div className="satellite-identity">
+              <span className="device-icon"><Radio size={18} aria-hidden="true" /></span>
+              <h2>{satellite.name}</h2>
             </div>
+            <SatelliteStatus status={satellite.status} seenAt={satellite.last_seen_at} />
             <CardActions label={`Действия сателлита «${satellite.name}»`} onSelect={type => open({ type, satellite })} />
           </div>
           <p className="device-room">{satellite.room}</p>

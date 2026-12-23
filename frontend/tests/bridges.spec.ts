@@ -102,9 +102,17 @@ test("bridge commissioning, independent cards and bridge removal", async ({ page
   await expect(strip).toContainText("Узел 007 · канал 4");
   await expect(main.getByRole("slider", { name: "Цветовая температура" })).toBeVisible();
   await expect(strip.getByRole("slider", { name: "Цветовая температура" })).toHaveCount(0);
+  await expect(main.locator(".device-icon")).toHaveClass(/\binactive\b/);
+  await expect(strip.locator(".device-icon")).toHaveClass(/\binactive\b/);
   await main.getByRole("switch").click();
   await expect(main.getByRole("switch")).toBeChecked();
+  await expect(main.locator(".device-icon")).not.toHaveClass(/\binactive\b/);
   await expect(strip.getByRole("switch")).not.toBeChecked();
+  await expect(strip.locator(".device-icon")).toHaveClass(/\binactive\b/);
+  devices[0].endpoints[0].power = null;
+  await emitState();
+  await expect(main.getByText("Неизвестно", { exact: true })).toBeVisible();
+  await expect(main.locator(".device-icon")).toHaveClass(/\binactive\b/);
   await strip.getByRole("button", { name: "Действия устройства «Подсветка»" }).click();
   await expect(page.getByRole("menuitem", { name: "Удалить" })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "Изменить" }).click();

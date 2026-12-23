@@ -30,7 +30,7 @@ test("satellite registration, key, heartbeat, room change and revocation", async
   await satelliteLink.click();
 
   const card = page.getByRole("article").filter({ hasText: "Тестовый ESP32" });
-  await expect(card).toContainText("Ожидает подключения");
+  await expect(card.getByRole("img", { name: "Ожидает подключения" })).toBeVisible();
   const keyText = card.getByRole("group", { name: "SATELLITE_KEY" }).locator("code");
   expect((await keyText.textContent()) === key).toBe(true);
   await expect(keyText).toHaveCSS("white-space", "nowrap");
@@ -44,13 +44,15 @@ test("satellite registration, key, heartbeat, room change and revocation", async
     headers: { Authorization: `Bearer ${key}` },
   });
   expect(await (await heartbeat()).json()).toEqual({ heartbeat_interval_s: 15 });
-  await expect(card).toContainText("В сети");
+  const indicator = card.getByRole("img", { name: "В сети" });
+  await expect(indicator).toBeVisible();
   await expect(card.locator("time")).toBeHidden();
-  await card.getByText("В сети", { exact: true }).hover();
+  await indicator.hover();
   const tooltip = card.getByRole("tooltip");
   await expect(tooltip).toBeVisible();
-  await expect(tooltip).toHaveText(/^\d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}$/);
-  await expect(tooltip).toHaveAttribute("datetime", /\d{4}-\d{2}-\d{2}T/);
+  await expect(tooltip).toContainText("В сети");
+  await expect(tooltip.locator("time")).toHaveText(/^\d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}$/);
+  await expect(tooltip.locator("time")).toHaveAttribute("datetime", /\d{4}-\d{2}-\d{2}T/);
 
   await page.setViewportSize({ width: 320, height: 844 });
   await page.mouse.move(0, 0);
@@ -83,7 +85,7 @@ test("satellite registration, key, heartbeat, room change and revocation", async
   const renamed = page.getByRole("article").filter({ hasText: "Сателлит в спальне" });
   await expect(renamed).toContainText("Спальня");
   await page.reload();
-  await expect(renamed).toContainText("В сети");
+  await expect(renamed.getByRole("img", { name: "В сети" })).toBeVisible();
   expect((await renamed.getByRole("group", { name: "SATELLITE_KEY" }).locator("code").textContent()) === key).toBe(true);
   await page.evaluate(() => navigator.clipboard.writeText(""));
   await renamed.getByRole("button", { name: "Копировать" }).click();

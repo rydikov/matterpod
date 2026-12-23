@@ -15,6 +15,12 @@ test("demo temperature light supports both controls and remembers values", async
   await expect(card.getByRole("button", { name: /Применить/ })).toHaveCount(0);
   await expect(brightness).toHaveValue("65");
   await expect(temperature).toHaveValue("3000");
+  const stateLabel = card.getByText("Состояние", { exact: true });
+  for (const property of ["font-family", "font-size", "font-weight", "color"]) {
+    const value = await stateLabel.evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property);
+    await expect(card.getByText("Яркость", { exact: true })).toHaveCSS(property, value);
+    await expect(card.getByText("Цветовая температура", { exact: true })).toHaveCSS(property, value);
+  }
 
   await brightness.scrollIntoViewIfNeeded();
   const { x, y, width, height } = (await brightness.boundingBox())!;

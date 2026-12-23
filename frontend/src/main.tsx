@@ -24,11 +24,11 @@ import {
   Settings2,
   ShieldCheck,
   Thermometer,
-  Wifi,
   WifiOff,
   X,
 } from "lucide-react";
 import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import "@fontsource/space-grotesk/latin-600.css";
 import {
   api,
@@ -42,7 +42,7 @@ import {
 } from "./api";
 import VoiceView from "./VoiceView";
 import SatellitesView, { useSatelliteRegistry } from "./SatellitesView";
-import { Badge, CardActions, Modal, ThemeControl, type CardAction, type Tone } from "./ui";
+import { Badge, CardActions, CardStatus, Modal, ThemeControl, type CardAction, type Tone } from "./ui";
 import "./styles.css";
 
 const viewLabels = { voice: "Голос", devices: "Устройства", satellites: "Сателлиты", history: "Подключения" };
@@ -151,24 +151,23 @@ function DeviceCard({
   const controls = device.endpoints.filter((ep) => ep.on_off || ep.brightness || ep.color_temperature);
   const primary = controls[0] ?? device.endpoints[0];
   const kind = primary?.kind || "other";
+  const iconColored = !controls.some(ep => ep.on_off) || controls.some(ep => ep.on_off && ep.power === true);
   return (
     <article className="device-card">
       <div className="card-top">
-        <div className={`device-icon ${kind}`} aria-hidden="true">
-          <DeviceIcon kind={kind} size={21} />
-        </div>
         <div className="device-identity">
-          <h2><button className="device-title" onClick={() => onAction("edit")}>{device.name}</button></h2>
-          <span>{kindLabels[kind]}</span>
+          <div className={`device-icon ${kind}${iconColored ? "" : " inactive"}`} aria-hidden="true">
+            <DeviceIcon kind={kind} size={26} />
+          </div>
+          <div className="device-name">
+            <h2><button className="device-title" onClick={() => onAction("edit")}>{device.name}</button></h2>
+            <p className="device-room">{device.room}</p>
+          </div>
         </div>
+        <CardStatus tone={device.available ? "success" : "warning"}
+          label={device.available ? "В сети" : "Не в сети"} />
         <CardActions label={`Действия устройства «${device.name}»`} canDelete={canControl}
           showDelete={!device.bridge_id} onSelect={onAction} />
-      </div>
-      <div className="device-meta">
-        <span className="device-room">{device.room}</span>
-        <Badge tone={device.available ? "success" : "warning"} dot>
-          {device.available ? "В сети" : "Не в сети"}
-        </Badge>
       </div>
       <div className="card-controls">
         {controls.map((ep) => {
@@ -751,10 +750,6 @@ function App() {
     satellites: satelliteRegistry.data?.satellites.length,
   };
   const rooms = [...new Set(devices.map((d) => d.room))].sort();
-  const available = devices.filter((d) => d.available).length;
-  const active = devices.filter(
-    (d) => d.available && d.endpoints.some((ep) => ep.power),
-  ).length;
   const connected = online && !!state?.status.connected;
   const demo = state?.status.mode === "demo";
   const connectionStatus = connected ? "На связи" : !state ? "Соединение…" : online
@@ -920,29 +915,6 @@ function App() {
           {view === "satellites" && <SatellitesView {...satelliteRegistry} />}
           {view === "devices" && (
             <>
-              {state && <section className="stats" aria-label="Состояние устройств">
-                <div className="stat">
-                  <div className="stat-icon"><Layers3 size={18} aria-hidden="true" /></div>
-                  <div>
-                    <span>Всего устройств</span>
-                    <strong>{devices.length}</strong>
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat-icon"><Wifi size={18} aria-hidden="true" /></div>
-                  <div>
-                    <span>В сети</span>
-                    <strong>{available}</strong>
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat-icon"><Lightbulb size={18} aria-hidden="true" /></div>
-                  <div>
-                    <span>Включены</span>
-                    <strong>{active}</strong>
-                  </div>
-                </div>
-              </section>}
               <section className="devices-section">
                 <div className="device-toolbar">
                   <div className="device-toolbar-actions">
