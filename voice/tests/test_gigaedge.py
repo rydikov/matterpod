@@ -42,6 +42,74 @@ async def test_hassil_first(setup):
     model.generate.assert_not_awaited()
 
 
+@pytest.mark.parametrize("phrase,proposals,expected", [
+    ("Ночной режим включи.", [call(0, True)], [("7:3", 3, True)]),
+    ("Ночной режим, включи.", [call(0, True)], [("7:3", 3, True)]),
+    ("Ночной режим выключи", [call(0, False)], [("7:3", 3, False)]),
+    ("Ночной режим в гостиной включи", [call(1, True)], [("7:4", 4, True)]),
+    ("Ночной режим включи и бра выключи", [call(0, True), call(0, False, "socket")],
+     [("7:3", 3, True), ("7:5", 5, False)]),
+])
+async def test_power_verb_after_named_device_uses_gigaedge(setup, phrase, proposals, expected):
+    router, control, devices, model = setup
+    devices[:] = [
+        device("7:3", "Димы", "Ночной режим", channel=3),
+        device("7:4", "Гостиная", "Ночной режим", channel=4),
+        device("7:5", "Димы", "Бра", channel=5, kind="outlet"),
+    ]
+    for item in devices:
+        item["endpoints"][0]["name"] = item["name"]
+    assert await control.refresh()
+    model.generate.return_value = proposals
+    result = transcript(phrase)
+    result.intent_result = await router.parse(phrase, source_room="Димы")
+    assert result.intent_result.handler == "gigaedge"
+    assert (await control.execute(result, source_room="Димы")).status == "confirmed"
+    assert control.call.await_args_list == [
+        mock_call("set_device_power", {"device_id": node, "endpoint_id": channel, "on": on})
+        for node, channel, on in expected
+    ]
+    model.generate.assert_awaited_once()
+
+
+@pytest.mark.parametrize("phrase,proposal,expected", [
+    ("Ночную лампу включи.", call(0, True), ("7:3", 3)),
+    ("Ночную лампу включи.", call(0, False), None),
+    ("Ночную лампу включи.", call(1, True), None),
+    ("Ночную лампу включи.", call(2, True), None),
+    ("Ночную лампу в гостиной включи", call(1, True), ("7:4", 4)),
+    ("Ночную лампу в гостиной включи", call(0, True), None),
+    ("Ночную лампу включи в гостиной", call(1, True), ("7:4", 4)),
+    ("Ночную лампу включи в гостиной", call(1, False), None),
+    ("Ночную лампу включи в гостиной", call(0, True), None),
+    ("В гостиной включи ночную лампу", call(1, True), ("7:4", 4)),
+    ("Ночную включи лампу", call(0, True), ("7:3", 3)),
+    ("Ночная лампа включи в комнате Димы", call(0, True), ("7:3", 3)),
+])
+async def test_model_validates_power_verb_in_any_position(setup, phrase, proposal, expected):
+    router, control, devices, model = setup
+    devices[:] = [
+        device("7:3", "Димы", "Ночная лампа", channel=3),
+        device("7:4", "Гостиная", "Ночная лампа", channel=4),
+        device("7:5", "Димы", "Торшер", channel=5),
+    ]
+    assert await control.refresh()
+    model.generate.return_value = [proposal]
+    result = transcript(phrase)
+    result.intent_result = await router.parse(phrase, source_room="Димы")
+    assert result.intent_result.handler == "gigaedge"
+    outcome = await control.execute(result, source_room="Димы")
+    if expected:
+        node, channel = expected
+        assert outcome.status == "confirmed"
+        control.call.assert_awaited_once_with("set_device_power", {
+            "device_id": node, "endpoint_id": channel, "on": True,
+        })
+    else:
+        assert (outcome.status, outcome.code) == ("skipped", "target_mismatch")
+        control.call.assert_not_awaited()
+
+
 async def test_bridge_devices_have_independent_voice_targets(setup):
     router, control, devices, model = setup
     devices[:] = [
@@ -68,6 +136,7 @@ async def test_bridge_devices_have_independent_voice_targets(setup):
 
 @pytest.mark.parametrize("text", [
     "Если станет темно, включи весь свет",
+    "Если станет темно, торшер включи",
     "Пока горит торшер, выключи весь свет",
     "Пока что-то горит, выключи весь свет",
     "Пока что включи торшер, если станет темно",

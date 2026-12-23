@@ -29,6 +29,7 @@ POWER_VERBS = {
     "включи": True, "включить": True, "зажги": True,
     "выключи": False, "выключить": False, "погаси": False,
 }
+POWER_WORD = re.compile(r"\b(?:" + "|".join(POWER_VERBS) + r")\b", re.I)
 COMMAND_VERB = (
     r"(?:не\s+)?(?:"
     + "|".join(POWER_VERBS)
@@ -52,6 +53,18 @@ GROUP_EXCLUSION = re.compile(
 )
 GROUP_MODIFIERS = re.compile(r"\b(?:вообще|просто|прямо)\b", re.I)
 GROUP_START = re.compile(r"^(?:вс[её]|весь)\b", re.I)
+
+
+def split_power_clause(text: str) -> tuple[str, str]:
+    verb, _, target = text.partition(" ")
+    if not COMMAND_START.match(text):
+        matches = list(POWER_WORD.finditer(text))
+        if len(matches) == 1:
+            match, = matches
+            target = f"{text[:match.start()].strip()} {text[match.end():].strip()}".strip()
+            if target:
+                return match[0], target
+    return verb, target
 
 
 class Command(BaseModel):
@@ -224,7 +237,11 @@ class IntentRecognizer:
             if not phrase:
                 continue
             separator = chunks[index - 1].strip().casefold() if index else ""
-            boundary = COMMAND_START.match(phrase) or separator in {";", "."} or separator.endswith(("затем", "потом"))
+            verb, target = split_power_clause(phrase)
+            boundary = (COMMAND_START.match(phrase) or verb.casefold() in POWER_VERBS
+                        or separator in {";", "."} or separator.endswith(("затем", "потом")))
+            if separator == "," and verb.casefold() in POWER_VERBS and not target:
+                boundary = False
             restricted = GROUP_EXCLUSION.match(phrase) or QUALIFIER.match(phrase)
             if not groups or (boundary and not restricted):
                 groups.append([phrase])
@@ -235,7 +252,7 @@ class IntentRecognizer:
             phrase = groups[0][0] if groups else normalize_text(text)
             if NEGATED_POWER.match(phrase):
                 return result, []
-            target = GROUP_MODIFIERS.sub("", phrase.partition(" ")[2]).strip()
+            target = GROUP_MODIFIERS.sub("", split_power_clause(phrase)[1]).strip()
             if GROUP_EXCLUSION.search(phrase) or QUALIFIER.search(phrase) or GROUP_START.match(target):
                 part, = self._group_parts([phrase], source_room)
                 return intent_from_actions(part.actions()), [part]
@@ -256,8 +273,11 @@ class IntentRecognizer:
                 scope = self._recognize(normalize_text(shortened).strip(" ,.!?"), groups_only=True, source_room=source_room)
                 if scope.status != "unknown" or scope.code:
                     return CommandPart(text, scope)
-            if source_room and unknown_room(text, self.room_names):
-                return CommandPart(text, IntentResult(status="unknown", code="room_not_found"))
+            if source_room:
+                verb, target = split_power_clause(normalize_text(text).strip(" ,.!?"))
+                room_text = f"{verb} {target}" if verb.casefold() in POWER_VERBS else text
+                if unknown_room(room_text, self.room_names):
+                    return CommandPart(text, IntentResult(status="unknown", code="room_not_found"))
         return CommandPart(text, result)
 
     def _group_parts(self, group: list[str], source_room: str | None) -> list[CommandPart]:
@@ -285,7 +305,7 @@ class IntentRecognizer:
                 return [CommandPart(joined, IntentResult(status="unsupported", code="group_restricted"))]
             if QUALIFIER.search(joined):
                 return [CommandPart(joined, IntentResult(status="unsupported", code="group_restricted"))]
-        verb, _, target = first.partition(" ")
+        verb, target = split_power_clause(first)
         on = POWER_VERBS.get(verb.casefold())
         if not rest and result.status == "unknown" and result.code is None:
             part = self._part(joined, result, source_room)

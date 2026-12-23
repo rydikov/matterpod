@@ -19,6 +19,7 @@ from .test_matter import catalog
     ("пусть станет темно", "Кухня", 1, "target_mismatch"),
     ("пусть в гостиной станет темно", "Кухня", 1, "matched"),
     ("пусть в гараже станет темно", "Кухня", 0, "room_not_found"),
+    ("люстру в гараже выключи", "Кухня", 0, "room_not_found"),
     ("выключи всё", "Кухня", 0, "clarification_required"),
 ])
 async def test_satellite_scope_validates_model_proposals(setup, phrase, room, index, expected):

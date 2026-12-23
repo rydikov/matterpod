@@ -7,7 +7,7 @@ from collections import Counter, OrderedDict, deque
 from .contracts import VoiceError
 from .intent import (
     POWER_VERBS, Command, GigaEdgeCall, GigaEdgeResponse, IntentResult, ProposedAction, intent_from_actions,
-    merge_actions, target_command,
+    merge_actions, split_power_clause, target_command,
 )
 from .scope import LOCATION, ROOM_START, named, words
 
@@ -120,7 +120,7 @@ def checked_call(call, mapping, clause, vocabulary, history, source_room=None):
     if error:
         return ProposedAction(code=error)
     clause = " ".join(word for word in words(clause) if word != "пожалуйста")
-    verb, _, target_text = clause.partition(" ")
+    verb, target_text = split_power_clause(clause)
     power = POWER_VERBS.get(verb)
     previous = history[-1] if history else {}
     pending = previous.get("pending", [])
