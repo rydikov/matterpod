@@ -18,6 +18,7 @@ from .test_matter import catalog
     ("пусть станет темно", "Кухня", 0, "matched"),
     ("пусть станет темно", "Кухня", 1, "target_mismatch"),
     ("пусть в гостиной станет темно", "Кухня", 1, "matched"),
+    ("пусть в гостиной станет темно", "Кухня", 0, "target_mismatch"),
     ("пусть в гараже станет темно", "Кухня", 0, "room_not_found"),
     ("люстру в гараже выключи", "Кухня", 0, "room_not_found"),
     ("выключи всё", "Кухня", 0, "clarification_required"),
@@ -236,18 +237,24 @@ async def test_demo_room_change_and_history_isolation(demo):
     kitchen = await register(demo, "Кухонный", "Кухня")
     bedroom = await register(demo, "Спальный", "Спальня")
     await set_lights(demo, True, True)
-    model = SimpleNamespace(ready=True, error=None, generate=AsyncMock(return_value=[call(1, True)]))
+    model = SimpleNamespace(
+        ready=True,
+        error=None,
+        generate=AsyncMock(side_effect=lambda _scene, _text, history: [call(1, True)] if history else []),
+    )
     demo.voice.router.model = model
     assert (await send(demo, kitchen, "same-id", "выключи свет"))["status"] == "confirmed"
     assert power(demo) == (False, True)
-    assert (await send(demo, bedroom, "same-id", "включи его"))["code"] == "target_mismatch"
+    assert (await send(demo, bedroom, "same-id", "включи обратно"))["code"] == "unknown"
+    assert model.generate.await_args.args[2] == []
     assert power(demo) == (False, True)
-    assert (await send(demo, kitchen, "follow-up", "включи его"))["status"] == "confirmed"
+    assert (await send(demo, kitchen, "follow-up", "включи обратно"))["status"] == "confirmed"
     assert power(demo) == (True, True)
     path = f"/api/satellites/{kitchen['id']}"
     for room in ("Спальня", "Кухня"):
         assert (await demo.http.patch(path, json={"name": "Новый", "room": room})).is_success
-    assert (await send(demo, kitchen, "after-room-revision", "включи его"))["code"] == "target_mismatch"
+    assert (await send(demo, kitchen, "after-room-revision", "включи обратно"))["code"] == "unknown"
+    assert model.generate.await_args.args[2] == []
     await demo.http.patch(path, json={"name": "Новый", "room": "Спальня"})
     assert (await send(demo, kitchen, "new-room", "выключи свет"))["status"] == "confirmed"
     assert power(demo) == (True, False)
