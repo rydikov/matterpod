@@ -4,6 +4,7 @@
 #include "giga_edge/nodes/registration.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
+#include <string>
 
 using namespace giga_edge;
 using json = nlohmann::json;
@@ -21,8 +22,12 @@ static json generate(Runtime& runtime, const json& input, unsigned long id) {
   request.messages.push_back({MessageRole::USER, input.at("text").get<std::string>()});
 
   json calls = json::array();
+  std::string text;
   bool complete = false;
   auto subscription = runtime.Subscribe<AssistantChunk>({}, "chunks", [&](const AssistantChunk& c, const std::any&) {
+    if (auto delta = ChunkText(c)) {
+      text += delta->text;
+    }
     if (auto call = ChunkToolCall(c)) {
       calls.push_back({{"name", call->name}, {"arguments", json::parse(call->arguments_json)}});
     }
@@ -36,7 +41,7 @@ static json generate(Runtime& runtime, const json& input, unsigned long id) {
   runtime.Push({}, "request", std::move(request), {});
   runtime.Unsubscribe(subscription);
   if (!complete) return {{"error", "incomplete_generation"}};
-  return {{"calls", calls}};
+  return {{"calls", calls}, {"text", text}};
 }
 
 int main(int argc, char** argv) {
@@ -53,7 +58,8 @@ int main(int argc, char** argv) {
     protocol << "{\"ready\":true}" << std::endl;
     unsigned long id = 0;
     for (std::string line; std::getline(std::cin, line);) {
-      protocol << generate(*runtime, json::parse(line), ++id).dump() << std::endl;
+      protocol << generate(*runtime, json::parse(line), ++id).dump(-1, ' ', false, json::error_handler_t::replace)
+               << std::endl;
     }
   } catch (const std::exception& e) {
     std::cerr << "GigaEdge worker: " << e.what() << std::endl;

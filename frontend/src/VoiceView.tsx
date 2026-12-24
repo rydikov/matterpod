@@ -15,6 +15,7 @@ type Channel = {
 type GigaEdgeResponse = {
   clause: string | null;
   expected_calls: number;
+  text?: string | null;
   calls: {
     call: unknown;
     device_name: string | null;
@@ -189,8 +190,12 @@ function GigaEdgeDiagnostics({ responses, code }: { responses: GigaEdgeResponse[
   return <details className="voice-details">
     <summary>Диагностика GigaEdge</summary>
     {!responses.length && <p className="voice-attempt-reason">{error}</p>}
-    {responses.map(({ clause, calls, expected_calls }, index) => <div className="voice-diagnostic-response" key={index}>
+    {responses.map(({ clause, calls, expected_calls, text }, index) => <div className="voice-diagnostic-response" key={index}>
       {clause && <strong>«{clause}»</strong>}
+      {text && <div className="voice-diagnostic-reply">
+        <strong>Реплика пользователю</strong>
+        <p>{text}</p>
+      </div>}
       {calls === null ? <p className="voice-attempt-reason">{error}</p> : <>
         {calls.length !== expected_calls && <p className="voice-attempt-reason">
           Вызовов от модели — {calls.length}, ожидалось — {expected_calls}.{" "}

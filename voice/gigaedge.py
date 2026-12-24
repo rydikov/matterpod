@@ -1,13 +1,21 @@
-"""Persistent, local SDK worker. Its only output is a list of proposed tool calls."""
+"""Persistent, local SDK worker for proposed tool calls and assistant replies."""
 import asyncio
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
+from pydantic import JsonValue
 
 from .contracts import VoiceError
 from .models import assets_for, verify_models
+
+
+@dataclass(frozen=True)
+class Generation:
+    calls: list[JsonValue]
+    text: str | None = None
 
 
 class GigaEdge:
@@ -68,7 +76,7 @@ class GigaEdge:
             self.error = "gigaedge_unavailable"
             self.restart = asyncio.create_task(self._recover())
 
-    async def generate(self, scene, text, history):
+    async def generate(self, scene, text, history) -> Generation:
         if not self.ready:
             raise VoiceError(self.error or "gigaedge_unavailable", "GigaEdge unavailable")
         if self.lock.locked():
@@ -90,7 +98,12 @@ class GigaEdge:
                 raise VoiceError(self.error, "GigaEdge generation interrupted") from exc
             if not isinstance(reply, dict) or not isinstance(reply.get("calls"), list):
                 raise VoiceError("gigaedge_incomplete", "Incomplete generation")
-            return reply["calls"]
+            assistant_text = reply.get("text")
+            if isinstance(assistant_text, str):
+                assistant_text = assistant_text.strip()
+            else:
+                assistant_text = ""
+            return Generation(reply["calls"], assistant_text or None)
 
     async def close(self):
         if self.restart:

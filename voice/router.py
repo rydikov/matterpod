@@ -174,9 +174,10 @@ class IntentRouter:
     async def _generate(self, text, history, scene, mapping, responses, *, expected_calls=1, clause=None):
         response = GigaEdgeResponse(clause=clause, expected_calls=expected_calls)
         responses.append(response)
-        calls = await self.model.generate(scene, clean(text), history)
+        generation = await self.model.generate(scene, clean(text), history)
+        response.text = generation.text
         response.calls = []
-        for call in calls:
+        for call in generation.calls:
             args = call.get("arguments") if isinstance(call, dict) else None
             device_id = args.get("device_id") if isinstance(args, dict) else None
             target = mapping.get(device_id) if isinstance(device_id, str) else None

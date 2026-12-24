@@ -7,7 +7,8 @@ import pytest
 
 from voice.api import create_app
 from voice.contracts import VoiceError
-from voice.gigaedge import GigaEdge
+from voice.gigaedge import Generation, GigaEdge
+from voice.journal import VoiceJournal
 from voice.router import IntentRouter
 from .conftest import signal, wav_bytes
 from .test_matter import catalog, device, transcript
@@ -23,7 +24,7 @@ async def setup(catalog):
     control, devices = catalog
     devices.append(device("99", "Гостиная", "Торшер"))
     await control.refresh()
-    model = SimpleNamespace(ready=True, error=None, generate=AsyncMock(return_value=[call(0, False), call(1, True)]))
+    model = SimpleNamespace(ready=True, error=None, generate=AsyncMock(return_value=Generation([call(0, False), call(1, True)])))
     router = IntentRouter(control, control, model)
     async def power(tool, args):
         assert tool == "set_device_power"
@@ -60,7 +61,7 @@ async def test_power_verb_after_named_device_uses_gigaedge(setup, phrase, propos
     for item in devices:
         item["endpoints"][0]["name"] = item["name"]
     assert await control.refresh()
-    model.generate.return_value = proposals
+    model.generate.return_value = Generation(proposals)
     result = transcript(phrase)
     result.intent_result = await router.parse(phrase, source_room="Димы")
     assert result.intent_result.handler == "gigaedge"
@@ -90,7 +91,7 @@ async def test_model_proposal_respects_satellite_room(setup, phrase, proposal, e
         device("7:4", "Гостиная", "Ночная лампа", channel=4),
     ]
     assert await control.refresh()
-    model.generate.return_value = [proposal]
+    model.generate.return_value = Generation([proposal])
     result = transcript(phrase)
     result.intent_result = await router.parse(phrase, source_room="Димы")
     assert result.intent_result.handler == "gigaedge"
@@ -122,7 +123,7 @@ async def test_contextual_model_proposal_is_executed(setup, followup):
     router.remember(key, prior.text, prior.intent_result, prior.execution)
     control.call.reset_mock()
 
-    model.generate.return_value = [call(0, True)]
+    model.generate.return_value = Generation([call(0, True)])
     result = transcript(followup)
     result.intent_result = await router.parse(result.text, key, source_room="Димы")
     assert result.intent_result.handler == "gigaedge"
@@ -145,7 +146,7 @@ async def test_bridge_devices_have_independent_voice_targets(setup):
         ("выключи свет в гостиной", "Кухня", "hassil", ("7:4", 4, False)),
         ("пусть станет темно", "Гостиная", "gigaedge", ("7:4", 4, False)),
     ]:
-        model.generate.return_value = [call(1, False)]
+        model.generate.return_value = Generation([call(1, False)])
         result = transcript(phrase)
         result.intent_result = await router.parse(phrase, source_room=room)
         assert result.intent_result.handler == handler
@@ -182,7 +183,7 @@ async def test_group_exclusion_is_local_and_never_touches_the_kettle(setup, rest
     devices.append(device("98", name="Чайник", kind="outlet"))
     assert await control.refresh()
     model.ready = ready
-    model.generate.return_value = [call(0, False, "socket")]
+    model.generate.return_value = Generation([call(0, False, "socket")])
     result = transcript(f"Выключи всё{restriction}")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "confirmed"
@@ -242,7 +243,7 @@ async def test_full_device_name_inside_chain(setup, separator, expected_devices)
 
 async def test_compound_actions_and_partial_ambiguity(setup):
     router, control, devices, model = setup
-    model.generate.return_value = [call(0, False)]
+    model.generate.return_value = Generation([call(0, False)])
     result = transcript("Погаси люстру на кухне и включи торшер в гостиной")
     for ambiguous in (False, True):
         if ambiguous:
@@ -264,7 +265,7 @@ async def test_four_target_group_and_model_action_in_one_chain(setup, power):
     router, control, devices, model = setup
     devices.extend([device("97", room="Спальня"), device("98", room="Кабинет", kind="outlet")])
     await control.refresh()
-    model.generate.return_value = [call(0, power)]
+    model.generate.return_value = Generation([call(0, power)])
 
     result = transcript("Выключи всё, затем верни люстру на кухне как было")
     result.intent_result = await router.parse(result.text)
@@ -287,7 +288,7 @@ async def test_two_unknown_parts_share_one_generation_with_a_local_step(setup):
     router, control, devices, model = setup
     devices.append(device("97", room="Спальня", name="Настольная лампа"))
     await control.refresh()
-    model.generate.return_value = [call(0, False), call(1, True)]
+    model.generate.return_value = Generation([call(0, False), call(1, True)])
     result = transcript("Погаси люстру на кухне, затем включи торшер, затем зажги настольную лампу в спальне")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "confirmed"
@@ -299,13 +300,13 @@ async def test_two_unknown_parts_share_one_generation_with_a_local_step(setup):
 async def test_free_phrase_unknown_endpoint_and_catalog_change(setup):
     router, control, devices, model = setup
     result = transcript("Пусть на кухне станет темно")
-    model.generate.return_value = [call(0, False)]
+    model.generate.return_value = Generation([call(0, False)])
     result.intent_result = await router.parse(result.text)
     assert result.intent_result.command.intent == "light.turn_off"
     devices[0]["name"] = "Другая лампа"
     await control.refresh()
     assert (await control.execute(result)).code == "catalog_changed"
-    model.generate.return_value = [call(931, True)]
+    model.generate.return_value = Generation([call(931, True)])
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).code == "unknown_endpoint"
     control.call.assert_not_awaited()
@@ -355,7 +356,7 @@ async def test_verified_light_group_in_one_room(setup):
 
 async def test_model_validates_each_proposal_format_and_endpoint(setup):
     router, control, devices, model = setup
-    model.generate.return_value = [call(0, False), call(1, 1), call(12, False)]
+    model.generate.return_value = Generation([call(0, False), call(1, 1), call(12, False)])
     result = transcript("Выключи люстру на кухне.")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "partial_failure"
@@ -370,7 +371,7 @@ async def test_model_executes_multiple_independently_verified_targets(setup):
     router, control, devices, model = setup
     devices[1] = device("99", room="Гостиная", kind="outlet")
     await control.refresh()
-    model.generate.return_value = [call(0, False), call(0, False, "socket")]
+    model.generate.return_value = Generation([call(0, False), call(0, False, "socket")])
     result = transcript("Выключи освещение вместе с розеткой.")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "confirmed"
@@ -401,7 +402,7 @@ async def test_history_reference_inside_power_chain(setup, target_text):
     key = ("http_wav", True, "one")
     prior = await router.parse("выключи торшер", key)
     router.remember(key, "выключи торшер", prior)
-    model.generate.return_value = [call(1, True)]
+    model.generate.return_value = Generation([call(1, True)])
     result = transcript(f"Включи {target_text} и выключи розетку на кухне")
     result.intent_result = await router.parse(result.text, key)
     assert (await control.execute(result)).status == "confirmed"
@@ -424,7 +425,7 @@ async def test_model_can_use_previous_room_of_same_satellite(setup, heater_room,
     text = "Включи там обогреватель"
     if chain:
         text += " и выключи розетку на кухне"
-    model.generate.return_value = [call(1, True, "socket")]
+    model.generate.return_value = Generation([call(1, True, "socket")])
     result = transcript(text)
     result.intent_result = await router.parse(text, key, source_room="Кухня")
     await control.execute(result, source_room="Кухня")
@@ -440,7 +441,7 @@ async def test_model_can_select_a_target_from_group_history(setup):
     key = ("http_wav", True, "one")
     prior = "выключи всё"
     router.remember(key, prior, await router.parse(prior, key))
-    model.generate.return_value = [call(0, True, "socket")]
+    model.generate.return_value = Generation([call(0, True, "socket")])
     result = transcript("Включи его и выключи торшер")
     result.intent_result = await router.parse(result.text, key)
     assert (await control.execute(result)).status == "confirmed"
@@ -475,7 +476,7 @@ async def test_native_timeout_preserves_hassil(tmp_path, monkeypatch, setup):
 
 async def test_llm_http_diagnostics_do_not_execute(config, components, setup, monkeypatch):
     router, control, _, model = setup
-    model.generate.return_value = [call(0, False)]
+    model.generate.return_value = Generation([call(0, False)])
     config.matter.enabled = config.wake_word.enabled = True
     phrase = "Погаси люстру на кухне и включи торшер в гостиной"
     components.recognizer.recognize = lambda *_: transcript(phrase)
@@ -517,7 +518,7 @@ async def test_journal_keeps_skipped_calls_and_generation_errors(config, compone
         upload = {"file": ("command.wav", wake)}
         path = "/api/v1/pipeline?execute=true"
         calls = [call(12, False), call(13, False)]
-        model.generate.return_value = calls
+        model.generate.return_value = Generation(calls)
         result, = (await client.post(path, files=upload)).json()["results"]
         assert result["execution"]["status"] == "skipped"
         model.generate.side_effect = VoiceError("gigaedge_incomplete", "Incomplete generation")
@@ -529,13 +530,13 @@ async def test_journal_keeps_skipped_calls_and_generation_errors(config, compone
         assert first_response["expected_calls"] == 1
         assert [item["call"] for item in first_response["calls"]] == calls
         assert [item["decision"] for item in first_response["calls"]] == ["unknown_endpoint", "unknown_endpoint"]
-        assert second["gigaedge_diagnostics"] == [{"clause": None, "expected_calls": 1, "calls": None}]
+        assert second["gigaedge_diagnostics"] == [{"clause": None, "expected_calls": 1, "calls": None, "text": None}]
         control.call.assert_not_awaited()
 
 
 async def test_diagnostics_keeps_separate_responses_for_each_retry(setup):
     router, _, _, model = setup
-    model.generate.side_effect = [[call(0, False)], [call(0, False)], [call(3, True)]]
+    model.generate.side_effect = [Generation([call(0, False)]), Generation([call(0, False)]), Generation([call(3, True)])]
 
     result = await router.parse("Погаси люстру на кухне и зажги напольную лампу в гостиной")
 
@@ -563,7 +564,7 @@ async def test_model_failure_preserves_local_actions(setup, available):
 
 async def test_unsupported_model_action_preserves_local_action(setup):
     router, control, _, model = setup
-    model.generate.return_value = [{"name": "set_device_power", "arguments": {"device_id": "light_0", "on": True}}]
+    model.generate.return_value = Generation([{"name": "set_device_power", "arguments": {"device_id": "light_0", "on": True}}])
     result = transcript("Погаси люстру на кухне и выключи торшер в гостиной")
     result.intent_result = await router.parse(result.text)
     assert (await control.execute(result)).status == "partial_failure"
@@ -573,12 +574,18 @@ async def test_unsupported_model_action_preserves_local_action(setup):
 
 async def test_model_without_a_proposal_skips_execution(setup):
     router, control, _, model = setup
-    model.generate.return_value = []
+    reply = "Я могу помочь с управлением устройствами."
+    model.generate.return_value = Generation([], reply)
     result = transcript("Какая погода на кухне")
     result.intent_result = await router.parse(result.text)
-    outcome = await control.execute(result)
-    assert (outcome.status, outcome.code) == ("skipped", "unknown")
+    result.execution = await control.execute(result)
+    assert (result.execution.status, result.execution.code) == ("skipped", "unknown")
     control.call.assert_not_awaited()
+    journal = VoiceJournal()
+    journal.record("http_wav", result=result)
+    assert journal.entries[-1]["gigaedge_diagnostics"] == [
+        {"clause": None, "expected_calls": 1, "calls": [], "text": reply},
+    ]
 
 
 @pytest.mark.parametrize("index,endpoint_id", [(0, 7), (1, 8)])
@@ -586,7 +593,7 @@ async def test_model_uses_proposed_channel_of_a_multi_channel_device(setup, inde
     router, control, devices, model = setup
     devices[0]["endpoints"].append(dict(devices[0]["endpoints"][0], id=8, name="Ночная лампа"))
     assert await control.refresh()
-    model.generate.return_value = [call(index, False)]
+    model.generate.return_value = Generation([call(index, False)])
     result = transcript("Отключи выбранный канал")
     result.intent_result = await router.parse(result.text)
     outcome = await control.execute(result)
@@ -613,7 +620,15 @@ async def test_error_loading_weights_keeps_routing(tmp_path, setup):
 
 async def test_successive_generations_share_worker(tmp_path, monkeypatch):
     worker = tmp_path / "matterpod-gigaedge"
-    worker.write_text("#!/bin/sh\necho '{\"ready\":true}'\nwhile read -r line; do echo '{\"calls\":[]}'; done\n")
+    worker.write_text("""#!/bin/sh
+echo '{"ready":true}'
+while read -r line; do
+    case "$line" in
+        *погода*) echo '{"calls":[],"text":" Я управляю устройствами. "}' ;;
+        *) echo '{"calls":[]}' ;;
+    esac
+done
+""")
     worker.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     edge = GigaEdge(tmp_path)
@@ -621,8 +636,8 @@ async def test_successive_generations_share_worker(tmp_path, monkeypatch):
     await edge.start()
     try:
         pid = edge.process.pid
-        for text in ["темновато на кухне", "погаси там свет"]:
-            assert await edge.generate("scene", text, []) == []
+        for text, reply in [("Какая погода?", "Я управляю устройствами."), ("погаси там свет", None)]:
+            assert await edge.generate("scene", text, []) == Generation([], reply)
             assert edge.process.pid == pid
     finally:
         await edge.close()
@@ -633,7 +648,7 @@ async def test_clarification_preserves_direction_and_does_not_repeat_confirmed_a
     router, control, devices, model = setup
     devices.append(device("999", "Гостиная", "Торшер"))
     await control.refresh()
-    model.generate.return_value = [call(0, False)]
+    model.generate.return_value = Generation([call(0, False)])
     key = ("microphone", True, None)
     first = transcript(f"Погаси люстру на кухне и {verb} торшер в гостиной")
     first.intent_result = await router.parse(first.text, key)
@@ -641,7 +656,7 @@ async def test_clarification_preserves_direction_and_does_not_repeat_confirmed_a
     router.remember(key, first.text, first.intent_result, first.execution)
     control.call.reset_mock()
     model.generate.reset_mock(return_value=True)
-    model.generate.return_value = [call(2, not on)]
+    model.generate.return_value = Generation([call(2, not on)])
     second = transcript("Второй, пожалуйста")
     second.intent_result = await router.parse(second.text, key)
     assert (await control.execute(second)).status == "confirmed"

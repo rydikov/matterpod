@@ -9,6 +9,7 @@ import pytest
 import uvicorn
 
 from voice.api import create_app
+from voice.gigaedge import Generation
 from .conftest import signal, wav_bytes
 from .test_gigaedge import call, setup
 from .test_matter import catalog
@@ -25,7 +26,7 @@ from .test_matter import catalog
 ])
 async def test_satellite_scope_validates_model_proposals(setup, phrase, room, index, expected):
     router, _, _, model = setup
-    model.generate.return_value = [call(index, False)]
+    model.generate.return_value = Generation([call(index, False)])
     result = await router.parse(phrase, source_room=room)
     assert (result.code or result.status) == expected
     if expected in {"room_not_found", "clarification_required"}:
@@ -178,7 +179,7 @@ async def test_demo_wake_gate_and_only_first_activation(demo):
 async def test_demo_partial_result_accounts_for_each_object(demo):
     satellite = await register(demo, "Кухонный", "Кухня")
     await set_lights(demo, True, True)
-    demo.voice.router.model = SimpleNamespace(ready=True, error=None, generate=AsyncMock(return_value=[]))
+    demo.voice.router.model = SimpleNamespace(ready=True, error=None, generate=AsyncMock(return_value=Generation([])))
     result = await send(demo, satellite, "incomplete-list", "выключи свет вместе с чем-нибудь ещё")
     assert (result["status"], result["code"], power(demo)) == ("partial_failure", "unknown", (False, True))
 
@@ -240,7 +241,7 @@ async def test_demo_room_change_and_history_isolation(demo):
     model = SimpleNamespace(
         ready=True,
         error=None,
-        generate=AsyncMock(side_effect=lambda _scene, _text, history: [call(1, True)] if history else []),
+        generate=AsyncMock(side_effect=lambda _scene, _text, history: Generation([call(1, True)] if history else [])),
     )
     demo.voice.router.model = model
     assert (await send(demo, kitchen, "same-id", "выключи свет"))["status"] == "confirmed"

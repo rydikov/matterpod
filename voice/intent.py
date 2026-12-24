@@ -98,6 +98,7 @@ class GigaEdgeResponse(BaseModel):
     clause: str | None = None
     expected_calls: int
     calls: list[GigaEdgeCall] | None = None
+    text: str | None = None
 
 
 class IntentResult(BaseModel):

@@ -181,9 +181,16 @@ test("journal expands GigaEdge calls and shows why they were skipped", async ({ 
       calls: batch.calls.map((call, index) => ({ ...call, decision: index === 0 ? "accepted" : "target_mismatch" })),
     }],
   };
+  const reply = "Я управляю умным домом. Какое устройство хотите включить?";
+  const textOnly = {
+    ...skipped,
+    id: "92",
+    text: "Какая сегодня погода?",
+    gigaedge_diagnostics: [{ clause: null, expected_calls: 1, calls: [], text: reply }],
+  };
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/voice/overview", route => route.fulfill({
-    json: overview([entry(88), skipped, error, partiallyAccepted]),
+    json: overview([entry(88), skipped, error, partiallyAccepted, textOnly]),
   }));
   await page.goto("/voice");
 
@@ -203,6 +210,11 @@ test("journal expands GigaEdge calls and shows why they were skipped", async ({ 
   await partialCard.getByText("Диагностика GigaEdge", { exact: true }).click();
   await expect(partialCard.getByText("Вызовов от модели — 2, ожидалось — 1. Принято — 1.")).toBeVisible();
   await expect(page.getByRole("article", { name: /88/ }).getByText("Диагностика GigaEdge")).toHaveCount(0);
+  const replyCard = page.getByRole("article", { name: "«Какая сегодня погода?»" });
+  await replyCard.getByText("Диагностика GigaEdge", { exact: true }).click();
+  await expect(replyCard.getByText("Реплика пользователю", { exact: true })).toBeVisible();
+  await expect(replyCard.getByText(reply, { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test("capture all sections in light and dark themes on desktop and mobile", async ({ page, request }, testInfo) => {
